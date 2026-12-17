@@ -1,0 +1,4 @@
+//! Build settings. build.zig fills this in.
+
+/// The version in build.zig.zon.
+pub const version = "@version@";

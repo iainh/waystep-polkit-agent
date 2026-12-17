@@ -1,0 +1,22 @@
+.{
+    .name = .waystep_polkit_agent,
+    .version = "0.1.0",
+    .fingerprint = 0x1d7ab66071cb3283,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // wstk, the WayStep Toolkit. To build against a local checkout,
+        // run zig build --fork=../wstk.
+        .wstk = .{
+            .url = "git+https://github.com/iainh/wstk?ref=v0.2.1#25e47b3d7f0c1bf448e8a9f93895796f75cd64fa",
+            .hash = "wstk-0.2.1--GnrrUAVFgASfqE9FFQjAuWxsM4YwriZOlHyNMHddxki",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
+        "COPYING",
+        "README.md",
+    },
+}

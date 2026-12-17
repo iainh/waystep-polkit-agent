@@ -1,0 +1,13 @@
+[Unit]
+Description=WayStep polkit authentication agent
+Documentation=https://github.com/iainh/waystep-polkit-agent
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@bindir@/waystep-polkit-agent
+Restart=on-failure
+Slice=session.slice
+
+[Install]
+WantedBy=waystep-session.target
