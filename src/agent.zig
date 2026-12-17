@@ -18,6 +18,8 @@ const ui = toolkit.ui;
 const client = toolkit.client;
 const Password = toolkit.lock.password.Password;
 const Panel = @import("panel.zig").Panel;
+const password_switch_mod = @import("password_switch.zig");
+const Switch = password_switch_mod.Switch;
 
 const gpa = std.heap.c_allocator;
 const log = std.log.scoped(.agent);
@@ -61,16 +63,23 @@ pub const Agent = struct {
     queue: std.ArrayList(*Request) = .empty,
     win: ?*client.Surface = null,
     session: ?*c.PolkitAgentSession = null,
-    /// The last session ended with an error message of its own, such as
-    /// an account locked out, which the status line keeps.
-    session_error: bool = false,
+    /// PAM answered the last answer with an error message of its own,
+    /// such as an account locked out, which the status line keeps.
+    answer_error: bool = false,
     /// An idle callback is due to act on a finished session.
     after_pending: bool = false,
     gained: bool = false,
+    password_switch: Switch = .{},
+    /// The running fingerprint scan's switch token (Use Password).
+    token: ?password_switch_mod.Token = null,
+    /// The hash of the scan's first instruction.
+    first_touch: u64 = 0,
 
-    pub fn init(a: *Agent, disp: *client.Display, lib: *toolkit.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent) !void {
+    pub fn init(a: *Agent, disp: *client.Display, lib: *toolkit.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, touch_icon: ?*toolkit.raster.Image) !void {
         a.* = .{ .disp = disp, .panel = try Panel.init(lib, config), .pw = try Password.init() };
         a.panel.ui.theme.palette = .withAccent(accent);
+        a.panel.touch_icon = touch_icon;
+        a.password_switch.start();
     }
 
     // ---- requests from polkitd (listener.c) ----
@@ -203,7 +212,8 @@ pub const Agent = struct {
             return a.finishHead(false);
         };
         a.session = s;
-        a.session_error = false;
+        a.answer_error = false;
+        a.endScan();
         connect(s, "request", @ptrCast(&onRequest), a);
         connect(s, "show-info", @ptrCast(&onShowInfo), a);
         connect(s, "show-error", @ptrCast(&onShowError), a);
@@ -228,29 +238,69 @@ pub const Agent = struct {
         _ = s;
         const a: *Agent = @ptrCast(@alignCast(ctx));
         const p = &a.panel;
+        log.debug("prompt: {s}", .{span(prompt)});
+        // Any fingerprint scan has ended: PAM moved on to the next module.
+        // What it said before the prompt, such as why the password is
+        // needed, stays in the status line, and so does the scan's last
+        // word when it is not its first instruction, such as
+        // "Verification timed out".
+        if (p.touch) |t| if (p.status.len == 0 and std.hash.Wyhash.hash(0, t) != a.first_touch) setStatus(p, t, false);
+        a.endScan();
         setText(&p.prompt, span(prompt));
         p.echo = echo_on != 0;
         p.checking = false;
-        // A fingerprint message has had its turn once a prompt comes;
-        // a wrong answer's or PAM's error stays until typing starts.
-        if (!p.status_is_error) setStatus(p, "", false);
         a.pw.clear();
         p.sync(&a.pw);
         a.redraw();
     }
 
+    /// PAM's information. Before any prompt that is a fingerprint
+    /// module's instruction, which takes the prompt's place; the switch
+    /// protocol's token is never shown.
     fn onShowInfo(s: *c.PolkitAgentSession, text: [*c]const c.gchar, ctx: ?*anyopaque) callconv(.c) void {
         _ = s;
         const a: *Agent = @ptrCast(@alignCast(ctx));
-        setStatus(&a.panel, span(text), false);
+        const t = span(text);
+        log.debug("info: {s}", .{t});
+        const p = &a.panel;
+        if (password_switch_mod.isProtocol(t)) {
+            a.token = password_switch_mod.offer(t);
+            p.can_switch = a.token != null and a.password_switch.owned;
+        } else if (p.prompt == null and !p.checking) {
+            if (p.touch == null) a.first_touch = std.hash.Wyhash.hash(0, std.mem.trimEnd(u8, t, "\n "));
+            setTouch(p, t);
+        } else setStatus(p, t, false);
         a.redraw();
     }
 
+    /// PAM's errors: a fingerprint that did not match, which stays while
+    /// the next try's instruction shows, a reason the reader needs the
+    /// password, shown plainly above the password, or the answer's own
+    /// failure.
     fn onShowError(s: *c.PolkitAgentSession, text: [*c]const c.gchar, ctx: ?*anyopaque) callconv(.c) void {
         _ = s;
         const a: *Agent = @ptrCast(@alignCast(ctx));
-        setStatus(&a.panel, span(text), true);
-        a.session_error = true;
+        const t = span(text);
+        log.debug("error: {s}", .{t});
+        if (a.panel.checking) a.answer_error = true;
+        setStatus(&a.panel, t, !passwordNeeded(t));
+        a.redraw();
+    }
+
+    /// The scan is over, or never started: no instruction or Use Password.
+    fn endScan(a: *Agent) void {
+        a.panel.touch = null;
+        a.panel.can_switch = false;
+        a.token = null;
+    }
+
+    /// Use Password: stops the fingerprint scan; PAM then asks for the
+    /// password.
+    fn usePassword(a: *Agent) void {
+        const token = a.token orelse return;
+        if (!a.password_switch.usePassword(token)) return;
+        log.info("stopped the fingerprint scan for the password", .{});
+        a.endScan();
         a.redraw();
     }
 
@@ -288,7 +338,7 @@ pub const Agent = struct {
             a.redraw();
         } else {
             // A wrong answer, or PAM's own refusal, which it explained.
-            if (!a.session_error) setStatus(p, "Sorry, that didn't work. Please try again.", true);
+            if (!a.answer_error) setStatus(p, "Sorry, that didn't work. Please try again.", true);
             a.startSession();
             a.redraw();
         }
@@ -334,6 +384,7 @@ pub const Agent = struct {
         const s = a.session orelse return;
         p.checking = true;
         p.prompt = null;
+        a.answer_error = false;
         setStatus(p, "", false);
         // The helper gets the answer with its zero; the copies are
         // cleared at once.
@@ -397,7 +448,7 @@ pub const Agent = struct {
             },
         }
         // Typing again takes away the last try's complaint.
-        if (a.panel.status_is_error and !a.session_error) setStatus(&a.panel, "", false);
+        if (a.panel.status_is_error and !a.answer_error) setStatus(&a.panel, "", false);
         a.panel.sync(pw);
         a.redraw();
     }
@@ -417,6 +468,7 @@ pub const Agent = struct {
             .none => {},
             .submit => a.submit(),
             .cancel => a.dismiss(),
+            .use_password => a.usePassword(),
             .identity => |i| a.chooseIdentity(i),
             .place_cursor => |i| {
                 a.pw.setCursorChar(i);
@@ -440,6 +492,36 @@ fn span(s: [*c]const u8) []const u8 {
 /// the signal that gave it.
 var prompt_buf: [256]u8 = undefined;
 var status_buf: [512]u8 = undefined;
+var touch_buf: [256]u8 = undefined;
+
+fn setTouch(p: *Panel, s: []const u8) void {
+    const t = std.mem.trimEnd(u8, s, "\n ");
+    const n = @min(t.len, touch_buf.len);
+    @memcpy(touch_buf[0..n], t[0..n]);
+    p.touch = touch_buf[0..n];
+}
+
+/// Aurora fprintd's reasons a reader will not take a finger until the
+/// password is typed: sent as errors, but they explain the password
+/// prompt that follows rather than report a failure. They have no
+/// translations.
+fn passwordNeeded(s: []const u8) bool {
+    const reasons = [_][]const u8{
+        "Too many failed fingerprint attempts. Use your password.",
+        "Your password is required to enable Touch ID.",
+        "Your password is required to use Touch ID.",
+    };
+    const t = std.mem.trimEnd(u8, s, "\n ");
+    for (reasons) |r| if (std.mem.eql(u8, t, r)) return true;
+    return false;
+}
+
+test passwordNeeded {
+    try std.testing.expect(passwordNeeded("Your password is required to enable Touch ID.\n"));
+    try std.testing.expect(passwordNeeded("Too many failed fingerprint attempts. Use your password."));
+    // A failed match is a failure, shown as one.
+    try std.testing.expect(!passwordNeeded("Failed to match fingerprint"));
+}
 
 fn setText(dst: *?[]const u8, s: []const u8) void {
     const n = @min(s.len, prompt_buf.len);

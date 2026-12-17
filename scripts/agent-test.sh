@@ -64,10 +64,11 @@ check() { # check NAME EXPECTED ACTUAL
 ctl() { "$CTL" "$@" >/dev/null; }
 running() { if kill -0 "$1" 2>/dev/null; then echo yes; else echo no; fi; }
 logged() { if grep -q "$1" "$TMP/agent.log"; then echo yes; else echo no; fi; }
-# Waits up to 5 seconds for the agent to log $1.
+# await PATTERN [SECONDS]: waits up to SECONDS (5) for the agent to log
+# PATTERN.
 await() {
 	i=0
-	while [ $i -lt 50 ] && ! grep -q "$1" "$TMP/agent.log"; do sleep 0.1; i=$((i + 1)); done
+	while [ $i -lt $((${2:-5} * 10)) ] && ! grep -q "$1" "$TMP/agent.log"; do sleep 0.1; i=$((i + 1)); done
 }
 # ask PIDFILE STATUSFILE: asks for $ACTION for this shell with pkcheck, in
 # the background, writing pkcheck's pid at once and its exit status when
@@ -103,6 +104,22 @@ sleep 1.5
 ctl capture "$ART/agent-prompt.png"
 check "a request reaches the agent" yes "$(logged "$ACTION: authentication requested")"
 check "the asker waits" yes "$(running "$(cat "$TMP/p1")")"
+
+# With fingerprints enrolled, pam_fprintd (first in polkit-1) scans first:
+# its instruction shows in the prompt's place, the keys type nothing, and
+# when its 30 seconds pass untouched the password prompt follows.
+if fprintd-list "$(id -un)" 2>/dev/null | grep -q '^ - #'; then
+	await "info: Place your"
+	check "the fingerprint instruction reaches the agent" yes "$(logged 'info: Place your')"
+	check "no prompt while the scan runs" no "$(logged 'prompt: ')"
+	for k in x y z; do ctl key "$k"; done
+	sleep 0.3
+	ctl capture "$ART/agent-touch.png"
+	await "prompt: " 40
+	check "the password prompt follows the scan's timeout" yes "$(logged 'prompt: ')"
+	sleep 0.3
+	ctl capture "$ART/agent-timeout.png"
+fi
 
 # Typing shows placeholders; Escape dismisses without an answer.
 for k in s e c r e t; do ctl key "$k"; done

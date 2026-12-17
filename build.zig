@@ -56,6 +56,9 @@ pub fn build(b: *std.Build) void {
         .{ "@bindir@", deployed(b, "bin") },
     });
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(unit, .{ .custom = datadir }, "systemd/user/waystep-polkit-agent.service").step);
+    // The system-bus policy that lets the agent offer Use Password for
+    // Aurora fprintd's password switch.
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-polkit-agent.conf"), .{ .custom = datadir }, "dbus-1/system.d/waystep-polkit-agent.conf").step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.addPassthruArgs();

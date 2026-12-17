@@ -17,6 +17,7 @@
 const std = @import("std");
 const toolkit = @import("toolkit");
 const ui = toolkit.ui;
+const raster = toolkit.raster;
 const Password = toolkit.lock.password.Password;
 
 const gpa = std.heap.c_allocator;
@@ -28,6 +29,7 @@ const field_id = Id.of("answer", 0);
 const identity_id = Id.of("identity", 0);
 const cancel_id = Id.of("cancel", 0);
 const ok_id = Id.of("authenticate", 0);
+const switch_id = Id.of("use-password", 0);
 
 pub const Panel = struct {
     ui: ui.Context,
@@ -44,6 +46,14 @@ pub const Panel = struct {
     prompt: ?[]const u8 = null,
     /// The prompt's answer shows as typed.
     echo: bool = false,
+    /// A fingerprint module's instruction, such as "Place your right index
+    /// finger on the fingerprint reader", shown in the prompt's place
+    /// while it scans and no prompt waits.
+    touch: ?[]const u8 = null,
+    /// Drawn beside `touch`: the icon theme's fingerprint.
+    touch_icon: ?*raster.Image = null,
+    /// The scan can be stopped for the password (Use Password).
+    can_switch: bool = false,
     /// PAM's last message, or why the last try failed.
     status: []const u8 = "",
     status_is_error: bool = false,
@@ -129,7 +139,13 @@ pub const Panel = struct {
         return p.prompt != null and !p.checking;
     }
 
-    pub const Action = union(enum) { none, submit, cancel, identity: usize, place_cursor: usize };
+    /// A fingerprint scan is running: its instruction shows instead of
+    /// the prompt.
+    pub fn scanning(p: *const Panel) bool {
+        return p.prompt == null and p.touch != null;
+    }
+
+    pub const Action = union(enum) { none, submit, cancel, use_password, identity: usize, place_cursor: usize };
 
     /// One pass of the immediate-mode widgets: handles the pass's pointer
     /// event (the caller handles keys) and paints when painting.
@@ -162,8 +178,18 @@ pub const Panel = struct {
         }
 
         const enabled = p.canSubmit();
-        u.label(.{ .x = pad - 4, .y = at.field.y, .w = at.field.x - pad, .h = m.field_height }, p.promptLabel(), .{ .color = if (enabled) pal.black else pal.disabled });
-        if (enabled) {
+        if (p.scanning()) {
+            // The fingerprint's instruction in the prompt's place.
+            const sz = m.field_height;
+            var x: i32 = pad;
+            if (p.touch_icon) |img| {
+                u.image(img, .{ .x = x, .y = at.field.y, .w = sz, .h = sz });
+                x += sz + 8;
+            }
+            u.label(.{ .x = x - 4, .y = at.field.y, .w = w - pad - x + 8, .h = sz }, p.touch.?, .{});
+            u.focus = null;
+        } else if (enabled) {
+            u.label(.{ .x = pad - 4, .y = at.field.y, .w = at.field.x - pad, .h = m.field_height }, p.promptLabel(), .{});
             // The field has the keyboard whenever it takes an answer; a
             // click in it moves the cursor.
             u.focus = field_id;
@@ -172,6 +198,7 @@ pub const Panel = struct {
             if (p.field.cursor != before or p.field.anchor != p.field.cursor) action = .{ .place_cursor = p.field.cursor };
         } else {
             u.focus = null;
+            u.label(.{ .x = pad - 4, .y = at.field.y, .w = at.field.x - pad, .h = m.field_height }, p.promptLabel(), .{ .color = pal.disabled });
             if (u.painting()) {
                 u.fill(at.field, pal.gray);
                 u.canvas().outline(at.field, pal.shade);
@@ -189,6 +216,10 @@ pub const Panel = struct {
         const ok_r: Rect = .{ .x = w - pad - ok_w, .y = at.buttons_y, .w = ok_w, .h = bh };
         if (u.button(ok_id, ok_r, "Authenticate", .{ .enabled = enabled })) action = .submit;
         if (u.button(cancel_id, .{ .x = ok_r.x - 8 - cancel_w, .y = at.buttons_y, .w = cancel_w, .h = bh }, "Cancel", .{})) action = .cancel;
+        if (p.scanning() and p.can_switch) {
+            const sw = u.buttonWidth("Use Password", 84);
+            if (u.button(switch_id, .{ .x = pad, .y = at.buttons_y, .w = sw, .h = bh }, "Use Password", .{})) action = .use_password;
+        }
         return action;
     }
 };

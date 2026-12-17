@@ -21,11 +21,52 @@ the window dismisses the request. Requests that arrive while one is open
 wait their turn.
 
 PAM asks one thing at a time, so the password field is enabled only while
-PAM is waiting for an answer. A fingerprint module such as `pam_fprintd`
-first shows its message ("Place your finger on the fingerprint reader")
-with the field disabled, and the password prompt follows if the finger is
-not accepted. Actions that need an administrator offer the identities
-polkit allows; with more than one, a pop-up chooses between them.
+PAM is waiting for an answer. Actions that need an administrator offer the
+identities polkit allows; with more than one, a pop-up chooses between
+them.
+
+## Fingerprints and Touch ID
+
+With `pam_fprintd` in `/etc/pam.d/polkit-1` (Aurora puts it first, as
+`-auth sufficient pam_fprintd.so`), a request scans for a finger before it
+asks for the password. While the scan runs, the window shows a fingerprint
+and fprintd's instruction, such as "Place your right index finger on the
+fingerprint reader", where the password field goes. A finger that does
+not match shows "Failed to match fingerprint" under it while the next try
+waits. When fprintd gives up (after 30 seconds or three tries by default)
+the password field takes the instruction's place, with the reason, such
+as "Verification timed out", below it.
+
+Aurora's fprintd also says when Touch ID will not take a finger until the
+password is typed: "Too many failed fingerprint attempts. Use your
+password.", "Your password is required to enable Touch ID." after a
+restart, and "Your password is required to use Touch ID." These show
+plainly above the password, as macOS shows them, rather than as errors,
+and the password then re-arms Touch ID.
+
+### Use Password
+
+Aurora's fprintd can let an agent stop the scan, so that the password can
+be typed at once. When it is set up, a **Use Password** button shows while
+the scan runs. It needs three changes as root, all opt-in:
+
+```sh
+# polkit's helper through its socket, so pam_fprintd can identify the agent
+systemctl enable --now polkit-agent-helper.socket
+# the system-bus policy that lets the agent offer the switch
+install -m 644 data/waystep-polkit-agent.conf /usr/share/dbus-1/system.d/
+# the PAM option, on the existing pam_fprintd line only
+sed -i 's/^\(-\?auth[[:space:]]\+sufficient[[:space:]]\+pam_fprintd\.so\)/\1 polkit-password-switch/' /etc/pam.d/polkit-1
+```
+
+Then restart the agent (`systemctl --user restart
+waystep-polkit-agent.service`). It logs "owns
+net.reactivated.Fprint.PasswordSwitch.Agent.p…" once the policy allows
+the name. The name alone grants nothing: pam_fprintd sends the token that
+stops a scan only to the process that is also the peer of polkit's helper
+socket. Remove the PAM option before switching to an agent that does not
+support it; another agent simply never gets the token. Without any of the
+three, nothing changes and no button shows.
 
 polkitd allows one agent per session. If another desktop's agent already
 serves the session, `waystep-polkit-agent` logs that and exits 0.
@@ -73,7 +114,10 @@ agent in a headless WayStep against the system's polkitd: it registers
 for your graphical session, opens requests with `pkcheck`, types into the
 window and dismisses it with Escape, checks that polkit cancelling a
 request closes it and shows the next, and that a second agent leaves the
-first alone. It needs a logged-in graphical session with no other agent,
+first alone. With fingerprints enrolled it also checks that the scan's
+instruction shows, that keys type nothing meanwhile, and that the
+password prompt follows fprintd's 30-second timeout (so do not touch the
+reader while it runs). It needs a logged-in graphical session with no other agent,
 and WayStep built in `../waystep/zig-out`. It never answers a password
 prompt, since wrong answers count towards `pam_faillock`'s lockout; the
 right password can only be checked by hand.

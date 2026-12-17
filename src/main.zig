@@ -63,7 +63,7 @@ fn run(init: std.process.Init) !u8 {
     lib.* = try toolkit.font.Library.init(gpa, .{});
     const config = toolkit.gtk_settings.fontConfig(gpa, init.io, env, home) orelse ui.FontConfig{};
     const agent = try gpa.create(Agent);
-    try agent.init(disp, lib, config, ui.readAccent(gpa, init.io, env));
+    try agent.init(disp, lib, config, ui.readAccent(gpa, init.io, env), fingerprintIcon(init.io, env, home));
 
     const id = sessionId(env.get("XDG_SESSION_ID")) orelse {
         log.err("cannot find this user's graphical session", .{});
@@ -93,6 +93,21 @@ fn run(init: std.process.Init) !u8 {
     return 0;
 }
 
+/// The fingerprint drawn beside a fingerprint module's instruction, from
+/// the user's icon theme or Adwaita; null when neither has one.
+fn fingerprintIcon(io: std.Io, env: *const std.process.Environ.Map, home: []const u8) ?*toolkit.raster.Image {
+    const theme = toolkit.icon_theme.userTheme(gpa, io, env, home) catch null;
+    defer if (theme) |t| gpa.free(t);
+    var lookup = toolkit.icon_theme.Lookup.init(gpa, io, env, home, theme orelse "Adwaita", &.{"Adwaita"});
+    defer lookup.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "auth-fingerprint-symbolic", "fingerprint-symbolic", "auth-fingerprint" }) |name| {
+        const path = lookup.find(name, 64, &buf) orelse continue;
+        return toolkit.raster.loadImage(gpa, path, .{ .svg_size = 64 }) catch continue;
+    }
+    return null;
+}
+
 /// The session to serve: $XDG_SESSION_ID when the session started us,
 /// else the one logind's "auto" names: our own session, or the user's
 /// graphical session when we run in the systemd user manager, outside any
@@ -117,4 +132,5 @@ fn sessionId(from_env: ?[]const u8) ?[*:0]u8 {
 test {
     _ = @import("panel.zig");
     _ = @import("agent.zig");
+    _ = @import("password_switch.zig");
 }
