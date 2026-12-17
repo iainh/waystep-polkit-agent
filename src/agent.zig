@@ -72,8 +72,11 @@ pub const Agent = struct {
     password_switch: Switch = .{},
     /// The running fingerprint scan's switch token (Use Password).
     token: ?password_switch_mod.Token = null,
-    /// The hash of the scan's first instruction.
-    first_touch: u64 = 0,
+    /// The running session's answer has been sent: a failure is a wrong
+    /// answer, not PAM refusing before it asked anything.
+    answered: bool = false,
+    /// The running session has shown information in the status line.
+    session_info: bool = false,
 
     pub fn init(a: *Agent, disp: *client.Display, lib: *toolkit.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, touch_icon: ?*toolkit.raster.Image) !void {
         a.* = .{ .disp = disp, .panel = try Panel.init(lib, config), .pw = try Password.init() };
@@ -213,6 +216,9 @@ pub const Agent = struct {
         };
         a.session = s;
         a.answer_error = false;
+        a.answered = false;
+        a.session_info = false;
+        a.panel.stopped = false;
         a.endScan();
         connect(s, "request", @ptrCast(&onRequest), a);
         connect(s, "show-info", @ptrCast(&onShowInfo), a);
@@ -241,10 +247,7 @@ pub const Agent = struct {
         log.debug("prompt: {s}", .{span(prompt)});
         // Any fingerprint scan has ended: PAM moved on to the next module.
         // What it said before the prompt, such as why the password is
-        // needed, stays in the status line, and so does the scan's last
-        // word when it is not its first instruction, such as
-        // "Verification timed out".
-        if (p.touch) |t| if (p.status.len == 0 and std.hash.Wyhash.hash(0, t) != a.first_touch) setStatus(p, t, false);
+        // needed or "Verification timed out", stays in the status line.
         a.endScan();
         setText(&p.prompt, span(prompt));
         p.echo = echo_on != 0;
@@ -266,10 +269,14 @@ pub const Agent = struct {
         if (password_switch_mod.isProtocol(t)) {
             a.token = password_switch_mod.offer(t);
             p.can_switch = a.token != null and a.password_switch.owned;
-        } else if (p.prompt == null and !p.checking) {
-            if (p.touch == null) a.first_touch = std.hash.Wyhash.hash(0, std.mem.trimEnd(u8, t, "\n "));
+        } else if (p.prompt == null and !p.checking and fingerprintInstruction(t)) {
             setTouch(p, t);
-        } else setStatus(p, t, false);
+        } else {
+            // Other information, such as pam_faillock's lockout, which
+            // comes in two lines, goes in the status line, joined.
+            if (a.session_info and !p.status_is_error and p.status.len > 0) appendStatus(p, t) else setStatus(p, t, false);
+            a.session_info = true;
+        }
         a.redraw();
     }
 
@@ -336,6 +343,15 @@ pub const Agent = struct {
             setStatus(p, "", false);
             a.startSession();
             a.redraw();
+        } else if (!a.answered) {
+            // PAM refused before asking anything, such as for an account
+            // locked out. Starting again would only fail again, at once,
+            // so the window waits for Try Again.
+            log.info("{s}: refused without a prompt", .{r.action_id});
+            a.endScan();
+            if (p.status.len == 0) setStatus(p, "Authentication is not possible right now.", true);
+            p.stopped = true;
+            a.redraw();
         } else {
             // A wrong answer, or PAM's own refusal, which it explained.
             if (!a.answer_error) setStatus(p, "Sorry, that didn't work. Please try again.", true);
@@ -385,12 +401,21 @@ pub const Agent = struct {
         p.checking = true;
         p.prompt = null;
         a.answer_error = false;
+        a.answered = true;
         setStatus(p, "", false);
         // The helper gets the answer with its zero; the copies are
         // cleared at once.
         c.polkit_agent_session_response(s, @ptrCast(a.pw.withZero().ptr));
         a.pw.clear();
         p.sync(&a.pw);
+        a.redraw();
+    }
+
+    /// Try Again, after PAM refused without asking.
+    fn retry(a: *Agent) void {
+        if (!a.panel.stopped or a.queue.items.len == 0) return;
+        setStatus(&a.panel, "", false);
+        a.startSession();
         a.redraw();
     }
 
@@ -426,7 +451,7 @@ pub const Agent = struct {
     fn key(a: *Agent, sym: u32, mods: client.Mods, utf8: []const u8) void {
         const pw = &a.pw;
         switch (sym) {
-            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => return a.submit(),
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => return if (a.panel.stopped) a.retry() else a.submit(),
             c.XKB_KEY_Escape => return a.dismiss(),
             else => {},
         }
@@ -469,6 +494,7 @@ pub const Agent = struct {
             .submit => a.submit(),
             .cancel => a.dismiss(),
             .use_password => a.usePassword(),
+            .retry => a.retry(),
             .identity => |i| a.chooseIdentity(i),
             .place_cursor => |i| {
                 a.pw.setCursorChar(i);
@@ -493,6 +519,31 @@ fn span(s: [*c]const u8) []const u8 {
 var prompt_buf: [256]u8 = undefined;
 var status_buf: [512]u8 = undefined;
 var touch_buf: [256]u8 = undefined;
+
+fn appendStatus(p: *Panel, s: []const u8) void {
+    const t = std.mem.trimEnd(u8, s, "\n ");
+    const start = p.status.len;
+    if (start + 1 + t.len > status_buf.len) return;
+    status_buf[start] = ' ';
+    @memcpy(status_buf[start + 1 ..][0..t.len], t);
+    p.status = status_buf[0 .. start + 1 + t.len];
+}
+
+/// A fingerprint module's instruction, such as fprintd's "Place your
+/// right index finger on the fingerprint reader" or "Swipe your finger
+/// again", as other agents tell them from PAM's other information.
+fn fingerprintInstruction(s: []const u8) bool {
+    for ([_][]const u8{ "finger", "swipe", "thumb" }) |w| if (std.ascii.findIgnoreCase(s, w) != null) return true;
+    return false;
+}
+
+test fingerprintInstruction {
+    try std.testing.expect(fingerprintInstruction("Place your right index finger on the fingerprint reader"));
+    try std.testing.expect(fingerprintInstruction("Swipe your left thumb across the fingerprint reader"));
+    // pam_faillock's lockout and fprintd's timeout are not instructions.
+    try std.testing.expect(!fingerprintInstruction("The account is locked due to 3 failed logins."));
+    try std.testing.expect(!fingerprintInstruction("Verification timed out"));
+}
 
 fn setTouch(p: *Panel, s: []const u8) void {
     const t = std.mem.trimEnd(u8, s, "\n ");

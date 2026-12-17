@@ -59,6 +59,8 @@ pub const Panel = struct {
     status_is_error: bool = false,
     /// An answer is being checked.
     checking: bool = false,
+    /// PAM refused without asking anything: Try Again starts over.
+    stopped: bool = false,
 
     pub fn init(lib: *toolkit.font.Library, config: ui.FontConfig) !Panel {
         const u = try ui.Context.init(gpa, lib, config);
@@ -145,7 +147,7 @@ pub const Panel = struct {
         return p.prompt == null and p.touch != null;
     }
 
-    pub const Action = union(enum) { none, submit, cancel, use_password, identity: usize, place_cursor: usize };
+    pub const Action = union(enum) { none, submit, cancel, use_password, retry, identity: usize, place_cursor: usize };
 
     /// One pass of the immediate-mode widgets: handles the pass's pointer
     /// event (the caller handles keys) and paints when painting.
@@ -214,7 +216,9 @@ pub const Panel = struct {
         const ok_w = u.buttonWidth("Authenticate", 84);
         const cancel_w = u.buttonWidth("Cancel", 84);
         const ok_r: Rect = .{ .x = w - pad - ok_w, .y = at.buttons_y, .w = ok_w, .h = bh };
-        if (u.button(ok_id, ok_r, "Authenticate", .{ .enabled = enabled })) action = .submit;
+        if (p.stopped) {
+            if (u.button(ok_id, ok_r, "Try Again", .{})) action = .retry;
+        } else if (u.button(ok_id, ok_r, "Authenticate", .{ .enabled = enabled })) action = .submit;
         if (u.button(cancel_id, .{ .x = ok_r.x - 8 - cancel_w, .y = at.buttons_y, .w = cancel_w, .h = bh }, "Cancel", .{})) action = .cancel;
         if (p.scanning() and p.can_switch) {
             const sw = u.buttonWidth("Use Password", 84);

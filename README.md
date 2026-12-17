@@ -59,6 +59,15 @@ install -m 644 data/waystep-polkit-agent.conf /usr/share/dbus-1/system.d/
 sed -i 's/^\(-\?auth[[:space:]]\+sufficient[[:space:]]\+pam_fprintd\.so\)/\1 polkit-password-switch/' /etc/pam.d/polkit-1
 ```
 
+**Through the socket, Cancel counts as a failed login.** polkit's
+socket-activated helper is a root service the agent cannot stop, so
+dismissing a password prompt closes its connection, PAM's conversation
+fails, and `pam_faillock` in `system-auth` counts it: three cancelled
+prompts in 15 minutes lock the account everywhere. This is so for any
+agent, not this one alone. Through the setuid helper (the socket
+disabled, polkit's default here) the agent stops the helper instead and
+nothing is counted, but there is then no Use Password.
+
 Then restart the agent (`systemctl --user restart
 waystep-polkit-agent.service`). It logs "owns
 net.reactivated.Fprint.PasswordSwitch.Agent.p…" once the policy allows
@@ -110,14 +119,15 @@ zig build -Doptimize=ReleaseSafe --prefix /usr/local install
 ## Testing
 
 `zig build test` runs the unit tests. `scripts/agent-test.sh` runs the
-agent in a headless WayStep against the system's polkitd: it registers
-for your graphical session, opens requests with `pkcheck`, types into the
-window and dismisses it with Escape, checks that polkit cancelling a
-request closes it and shows the next, and that a second agent leaves the
-first alone. With fingerprints enrolled it also checks that the scan's
-instruction shows, that keys type nothing meanwhile, and that the
-password prompt follows fprintd's 30-second timeout (so do not touch the
-reader while it runs). It needs a logged-in graphical session with no other agent,
-and WayStep built in `../waystep/zig-out`. It never answers a password
-prompt, since wrong answers count towards `pam_faillock`'s lockout; the
-right password can only be checked by hand.
+agent in a headless WayStep against a fake polkitd and a fake
+`polkit-agent-helper-1` that answers by scenario without PAM: a wrong then
+a right password, Escape, a fingerprint scan stopped with Use Password, a
+scan that times out, a failed match, Aurora's Touch ID reason, a lockout
+that must wait for Try Again rather than retry, queued requests, polkit
+cancelling one, and a second agent. It runs in a user and mount namespace
+where the real system bus and polkit's helper socket are hidden and the
+fake helper is mounted over the real one, so it never reaches the real
+polkitd, PAM, `pam_faillock` or the fingerprint reader, and checks that
+before it starts. It needs `unshare`, `dbus-run-session`, `gdbus`, Python
+3 with PyGObject, and WayStep built in `../waystep/zig-out`. The real
+password and a real finger can only be checked by hand.

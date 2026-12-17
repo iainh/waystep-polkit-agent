@@ -1,18 +1,26 @@
 #!/bin/sh
-# Runs waystep-polkit-agent in a headless WayStep against the system's
-# polkitd, for the user's graphical session, and checks that requests open
-# its window, that Escape dismisses one, that polkit cancelling one closes
-# it, that requests queue, and that a second agent leaves the first alone.
+# Runs waystep-polkit-agent in a headless WayStep against a fake polkitd
+# and a fake polkit-agent-helper-1, and checks its window: a wrong then a
+# right password, Escape, a fingerprint scan stopped with Use Password, a
+# scan that times out, Aurora's Touch ID reason, a lockout with no prompt
+# (no retry loop), requests that queue and polkit cancelling one, and a
+# second agent leaving the first alone.
 #
 # Usage: scripts/agent-test.sh
 #
-# Needs a logged-in graphical session for this user with no other polkit
-# agent (the agent registers for it, so real requests reach the headless
-# window while this runs, for about half a minute), a built WayStep beside
-# this tree (../waystep/zig-out) and a built agent (zig build). It never
-# answers a password prompt: wrong answers count towards pam_faillock's
-# lockout, and right ones cannot be scripted. Captures go to
-# .amp/in/artifacts/agent-*.png.
+# Nothing here reaches the real polkitd, PAM, pam_faillock or fprintd, so a
+# run can never count as a failed login. The test runs in a user and mount
+# namespace (unshare) where:
+#   - /run/dbus and /run/polkit are empty, so the system bus and polkit's
+#     helper socket cannot be reached;
+#   - the system and session bus are one private dbus-daemon, on which
+#     scripts/fake-polkitd.py is org.freedesktop.PolicyKit1;
+#   - scripts/fake-helper.py is mounted over polkit-agent-helper-1, and
+#     answers by scenario (the request's cookie) without PAM.
+# Each step checks this before the agent starts and stops if it does not
+# hold. Needs unshare (util-linux), dbus-run-session, gdbus, Python 3 with
+# PyGObject, WayStep built beside this tree (../waystep/zig-out) and the
+# agent built (zig build). Captures go to .amp/in/artifacts/agent-*.png.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,17 +28,10 @@ WS=$(cd "$ROOT/../waystep" && pwd)
 ART=$ROOT/.amp/in/artifacts
 CTL=$WS/zig-out/bin/waystepctl
 AGENT=$ROOT/zig-out/bin/waystep-polkit-agent
-# Needs authentication as yourself in an active session.
-ACTION=net.reactivated.fprint.device.enroll
+HELPER=/usr/lib/polkit-1/polkit-agent-helper-1
 
-if [ "${1:-}" != --inner ]; then
-	# Through polkit's helper socket, dismissing a request makes PAM's
-	# password conversation fail, which pam_faillock counts as a failed
-	# login: this test dismisses several and would lock the account.
-	if systemctl is-active -q polkit-agent-helper.socket 2>/dev/null; then
-		echo "polkit-agent-helper.socket is active: dismissing requests would count as failed logins; not running" >&2
-		exit 2
-	fi
+case "${1:-}" in
+"")
 	for f in "$WS/zig-out/bin/waystep" "$CTL" "$AGENT"; do
 		[ -x "$f" ] || { echo "missing $f; run zig build" >&2; exit 2; }
 	done
@@ -38,28 +39,65 @@ if [ "${1:-}" != --inner ]; then
 	TMP=$(mktemp -d "$ROOT/.amp/in/agent-test.XXXXXX")
 	trap 'rm -rf "${TMP:?}"' EXIT
 	mkdir "$TMP/home"
-	unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME
-	export XDG_CONFIG_DIRS=/nonexistent
-	export WAYSTEP_PKGDATADIR="$WS/zig-out/share/waystep" WAYSTEP_PKGCONFDIR="$WS/zig-out/etc/waystep"
-	env -u DISPLAY -u WAYLAND_DISPLAY HOME="$TMP/home" AT_TMP="$TMP" timeout 120 "$WS/zig-out/bin/waystep" \
-		--headless 1024x768 --system-fontconfig --no-xwayland \
-		-s "exec sh '$0' --inner" >"$TMP/waystep.log" 2>&1 || true
+	: >"$TMP/polkit.log"
+	: >"$TMP/helper.log"
+	AT_TMP="$TMP" AT_UID=$(id -u) unshare -Urm sh "$0" --ns || true
 	if [ ! -f "$TMP/result" ]; then
-		tail -n 30 "$TMP/waystep.log" >&2
-		echo "waystep stopped before the checks finished" >&2
+		cat "$TMP/setup.log" 2>/dev/null >&2 || true
+		tail -n 30 "$TMP/waystep.log" 2>/dev/null >&2 || true
+		echo "the test stopped before its checks finished" >&2
 		exit 2
 	fi
 	cat "$TMP/result"
 	grep -q '^FAIL' "$TMP/result" && exit 1
 	exit 0
-fi
+	;;
+--ns)
+	# ---- in the namespace: hide the real system bus and helper ----
+	TMP=${AT_TMP:?}
+	exec 2>"$TMP/setup.log"
+	for d in /run/dbus /run/polkit; do
+		[ -d "$d" ] && mount -t tmpfs none "$d"
+	done
+	mount --bind "$ROOT/scripts/fake-helper.py" "$HELPER"
+	exec dbus-run-session -- sh "$0" --bus
+	;;
+--bus)
+	# ---- on the private bus ----
+	TMP=${AT_TMP:?}
+	export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+	# Refuse to go on unless nothing real can be reached.
+	[ ! -e /run/dbus/system_bus_socket ] || { echo "the real system bus is visible" >&2; exit 2; }
+	[ ! -e /run/polkit/agent-helper.socket ] || { echo "polkit's helper socket is visible" >&2; exit 2; }
+	[ "$(head -c 2 "$HELPER")" = "#!" ] || { echo "$HELPER is not the fake helper" >&2; exit 2; }
+	python3 -I "$ROOT/scripts/fake-polkitd.py" "$DBUS_SESSION_BUS_ADDRESS" "$TMP/polkit.log" "${AT_UID:?}" &
+	FAKE=$!
+	trap 'kill "$FAKE" 2>/dev/null' EXIT
+	i=0
+	while [ $i -lt 50 ] && ! grep -q '^ready' "$TMP/polkit.log"; do sleep 0.1; i=$((i + 1)); done
+	grep -q '^ready' "$TMP/polkit.log" || { echo "the fake polkitd did not start" >&2; exit 2; }
+	unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME
+	export XDG_CONFIG_DIRS=/nonexistent
+	export WAYSTEP_PKGDATADIR="$WS/zig-out/share/waystep" WAYSTEP_PKGCONFDIR="$WS/zig-out/etc/waystep"
+	export XDG_SESSION_ID=test FAKE_HELPER_LOG="$TMP/helper.log"
+	env -u DISPLAY -u WAYLAND_DISPLAY HOME="$TMP/home" timeout 150 "$WS/zig-out/bin/waystep" \
+		--headless 1024x768 --system-fontconfig --no-xwayland \
+		-s "exec sh '$0' --inner" >"$TMP/waystep.log" 2>&1 || true
+	exit 0
+	;;
+--inner) ;;
+*)
+	echo "usage: $0" >&2
+	exit 2
+	;;
+esac
 
 # ---- inside waystep ----
 TMP=${AT_TMP:?}
 OUT=$TMP/out
 : >"$OUT"
 AGENT_PID=
-trap '[ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null; cp "$TMP/agent.log" "$ART/agent-test.log" 2>/dev/null; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
+trap '[ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null; cp "$TMP/agent.log" "$ART/agent-test.log" 2>/dev/null; cp "$TMP/helper.log" "$ART/agent-helper.log" 2>/dev/null; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
 
 check() { # check NAME EXPECTED ACTUAL
 	if [ "$2" = "$3" ]; then
@@ -70,91 +108,130 @@ check() { # check NAME EXPECTED ACTUAL
 }
 ctl() { "$CTL" "$@" >/dev/null; }
 running() { if kill -0 "$1" 2>/dev/null; then echo yes; else echo no; fi; }
-logged() { if grep -q "$1" "$TMP/agent.log"; then echo yes; else echo no; fi; }
-# await PATTERN [SECONDS]: waits up to SECONDS (5) for the agent to log
-# PATTERN.
+# count FILE PATTERN: lines of FILE matching PATTERN.
+count() { grep -c -- "$2" "$1" || true; }
+# await FILE PATTERN [N] [SECONDS]: waits up to SECONDS (5) for N (1)
+# lines of FILE to match PATTERN.
 await() {
 	i=0
-	while [ $i -lt $((${2:-5} * 10)) ] && ! grep -q "$1" "$TMP/agent.log"; do sleep 0.1; i=$((i + 1)); done
+	while [ $i -lt $((${4:-5} * 10)) ] && [ "$(count "$1" "$2")" -lt "${3:-1}" ]; do sleep 0.1; i=$((i + 1)); done
 }
-# ask PIDFILE STATUSFILE: asks for $ACTION for this shell with pkcheck, in
-# the background, writing pkcheck's pid at once and its exit status when
-# it ends.
-ask() {
-	(
-		pkcheck --action-id "$ACTION" --process $$ --allow-user-interaction >/dev/null 2>&1 &
-		echo $! >"$1"
-		s=0
-		wait $! || s=$?
-		echo $s >"$2"
-	) &
-	i=0
-	while [ $i -lt 20 ] && [ ! -s "$1" ]; do sleep 0.05; i=$((i + 1)); done
-}
+begin() { gdbus call --session --dest org.freedesktop.PolicyKit1 --object-path /org/freedesktop/PolicyKit1/Authority --method "net.waystep.Test.$1" "$2" >/dev/null; }
+result() { sed -n "s/^result $1 //p" "$TMP/polkit.log"; }
+type() { for k in $(echo "$1" | sed 's/./& /g'); do ctl key "$k"; done; }
 
 sleep 0.5
 "$AGENT" >"$TMP/agent.log" 2>&1 &
 AGENT_PID=$!
-await "registered for session"
-check "registers for the graphical session" yes "$(logged 'registered for session')"
+await "$TMP/polkit.log" '^registered'
+check "registers with polkit" 1 "$(count "$TMP/polkit.log" '^registered')"
 
 # A second agent finds the session taken and leaves quietly.
 STATUS=0
 timeout 10 "$AGENT" >"$TMP/agent2.log" 2>&1 || STATUS=$?
 check "a second agent exits 0" 0 "$STATUS"
-check "a second agent says why" yes "$(grep -q 'another authentication agent' "$TMP/agent2.log" && echo yes || echo no)"
+check "a second agent says why" 1 "$(count "$TMP/agent2.log" 'another authentication agent')"
 
-# A request opens the window with PAM's prompt.
-ask "$TMP/p1" "$TMP/s1"
-await "$ACTION: authentication requested"
-sleep 1.5
-ctl capture "$ART/agent-prompt.png"
-check "a request reaches the agent" yes "$(logged "$ACTION: authentication requested")"
-check "the asker waits" yes "$(running "$(cat "$TMP/p1")")"
-
-# With fingerprints enrolled, pam_fprintd (first in polkit-1) scans first:
-# its instruction shows in the prompt's place, the keys type nothing, and
-# when its 30 seconds pass untouched the password prompt follows.
-if fprintd-list "$(id -un)" 2>/dev/null | grep -q '^ - #'; then
-	await "info: Place your"
-	check "the fingerprint instruction reaches the agent" yes "$(logged 'info: Place your')"
-	check "no prompt while the scan runs" no "$(logged 'prompt: ')"
-	for k in x y z; do ctl key "$k"; done
-	sleep 0.3
-	ctl capture "$ART/agent-touch.png"
-	await "prompt: " 40
-	check "the password prompt follows the scan's timeout" yes "$(logged 'prompt: ')"
-	sleep 0.3
-	ctl capture "$ART/agent-timeout.png"
-fi
-
-# Typing shows placeholders; Escape dismisses without an answer.
-for k in s e c r e t; do ctl key "$k"; done
+# A wrong password asks again; the right one authenticates.
+begin Begin c1-password
+await "$TMP/agent.log" 'prompt: '
 sleep 0.3
-ctl capture "$ART/agent-typed.png"
-ctl key Escape
-sleep 1
-check "Escape dismisses the request" yes "$(logged "$ACTION: dismissed")"
-# pkcheck exits 3 when the request was dismissed.
-check "the asker is told it was dismissed" 3 "$(cat "$TMP/s1" 2>/dev/null || echo none)"
-ctl capture "$ART/agent-closed.png"
-
-# Two requests: the second waits for the first.
-BEFORE=$(grep -c "$ACTION: authentication requested" "$TMP/agent.log")
-ask "$TMP/p2" "$TMP/s2"
-await "$ACTION: authentication requested"
+ctl capture "$ART/agent-prompt.png"
+type wrong
+ctl key Return
+await "$TMP/helper.log" 'start c1-password' 2
 sleep 0.5
-ask "$TMP/p3" "$TMP/s3"
-sleep 1
-check "two requests both reach the agent" 2 "$(($(grep -c "$ACTION: authentication requested" "$TMP/agent.log") - BEFORE))"
-# polkit cancels a request whose asker has gone.
-kill "$(cat "$TMP/p2")"
-sleep 2
-check "polkit's cancel ends a request" yes "$(logged "$ACTION: cancelled by polkit")"
-check "the next request is shown" yes "$(running "$(cat "$TMP/p3")")"
-ctl capture "$ART/agent-next.png"
+ctl capture "$ART/agent-wrong.png"
+check "a wrong password reaches the helper" 1 "$(count "$TMP/helper.log" 'answer c1-password wrong')"
+check "a wrong password asks again" 2 "$(count "$TMP/helper.log" 'start c1-password')"
+type right
+ctl key Return
+await "$TMP/polkit.log" 'result c1-password'
+check "the right password authenticates" ok "$(result c1-password)"
+
+# Escape dismisses, and stops the helper rather than failing its
+# conversation (which PAM would count as a failed login).
+begin Begin c2-password
+await "$TMP/agent.log" 'prompt: ' 3
+type abc
 ctl key Escape
-sleep 1
-check "the second request is dismissed too" 3 "$(cat "$TMP/s3" 2>/dev/null || echo none)"
+await "$TMP/polkit.log" 'result c2-password'
+check "Escape dismisses the request" org.freedesktop.PolicyKit1.Error.Cancelled "$(result c2-password)"
+check "dismissing kills the helper" 1 "$(count "$TMP/helper.log" 'killed c2-password')"
+check "dismissing sends the helper no answer" 0 "$(count "$TMP/helper.log" 'answer c2-password')"
+
+# A fingerprint scan: its instruction in the field's place, keys type
+# nothing, and Use Password stops it for the password.
+begin Begin c3-finger
+await "$TMP/agent.log" 'info: Place your'
+sleep 0.3
+type xyz
+ctl capture "$ART/agent-touch.png"
+# Use Password sits at the button row's left: the 440-pixel window is
+# centred on the 1024x768 output.
+ctl motion 358 476
+ctl button 1 click
+await "$TMP/helper.log" 'use-password c3-finger'
+check "Use Password stops the scan" 1 "$(count "$TMP/helper.log" 'use-password c3-finger')"
+await "$TMP/agent.log" 'prompt: ' 4
+sleep 0.3
+ctl capture "$ART/agent-switched.png"
+type right
+ctl key Return
+await "$TMP/polkit.log" 'result c3-finger'
+check "keys typed during the scan are not sent" 1 "$(count "$TMP/helper.log" 'answer c3-finger right$')"
+check "the password after Use Password authenticates" ok "$(result c3-finger)"
+
+# A scan that times out hands over to the password, saying why.
+begin Begin c4-finger
+await "$TMP/agent.log" 'prompt: ' 5 10
+sleep 0.3
+ctl capture "$ART/agent-timeout.png"
+check "the timeout's message reaches the agent" 1 "$(count "$TMP/agent.log" 'info: Verification timed out')"
+ctl key Escape
+await "$TMP/polkit.log" 'result c4-finger'
+
+# A failed match, then Aurora's reason the reader needs the password.
+begin Begin c5-miss
+await "$TMP/agent.log" 'error: Failed to match'
+sleep 0.5
+ctl capture "$ART/agent-miss.png"
+ctl key Escape
+await "$TMP/polkit.log" 'result c5-miss'
+begin Begin c6-touchid
+await "$TMP/agent.log" 'prompt: ' 6
+sleep 0.3
+ctl capture "$ART/agent-touchid.png"
+ctl key Escape
+await "$TMP/polkit.log" 'result c6-touchid'
+
+# PAM refusing without a prompt, as for an account locked out, waits for
+# Try Again instead of starting the helper over and over.
+begin Begin c7-locked
+await "$TMP/agent.log" 'refused without a prompt'
+sleep 3
+ctl capture "$ART/agent-locked.png"
+check "a refusal without a prompt is not retried" 1 "$(count "$TMP/helper.log" 'start c7-locked')"
+ctl key Return
+await "$TMP/helper.log" 'start c7-locked' 2
+check "Try Again starts over" 2 "$(count "$TMP/helper.log" 'start c7-locked')"
+ctl key Escape
+await "$TMP/polkit.log" 'result c7-locked'
+check "a refused request can be dismissed" org.freedesktop.PolicyKit1.Error.Cancelled "$(result c7-locked)"
+
+# Two requests: the second waits; polkit cancelling the first shows it.
+begin Begin q1-password
+await "$TMP/helper.log" 'start q1-password'
+begin Begin q2-password
+sleep 0.5
+check "the second request waits" 0 "$(count "$TMP/helper.log" 'start q2-password')"
+begin Cancel q1-password
+await "$TMP/polkit.log" 'result q1-password'
+check "polkit's cancel ends a request" org.freedesktop.PolicyKit1.Error.Cancelled "$(result q1-password)"
+await "$TMP/helper.log" 'start q2-password'
+check "the next request is shown" 1 "$(count "$TMP/helper.log" 'start q2-password')"
+ctl key Escape
+await "$TMP/polkit.log" 'result q2-password'
+check "the second request is dismissed too" org.freedesktop.PolicyKit1.Error.Cancelled "$(result q2-password)"
 
 check "the agent is still running" yes "$(running "$AGENT_PID")"
