@@ -24,6 +24,13 @@ AGENT=$ROOT/zig-out/bin/waystep-polkit-agent
 ACTION=net.reactivated.fprint.device.enroll
 
 if [ "${1:-}" != --inner ]; then
+	# Through polkit's helper socket, dismissing a request makes PAM's
+	# password conversation fail, which pam_faillock counts as a failed
+	# login: this test dismisses several and would lock the account.
+	if systemctl is-active -q polkit-agent-helper.socket 2>/dev/null; then
+		echo "polkit-agent-helper.socket is active: dismissing requests would count as failed logins; not running" >&2
+		exit 2
+	fi
 	for f in "$WS/zig-out/bin/waystep" "$CTL" "$AGENT"; do
 		[ -x "$f" ] || { echo "missing $f; run zig build" >&2; exit 2; }
 	done
@@ -133,12 +140,13 @@ check "the asker is told it was dismissed" 3 "$(cat "$TMP/s1" 2>/dev/null || ech
 ctl capture "$ART/agent-closed.png"
 
 # Two requests: the second waits for the first.
+BEFORE=$(grep -c "$ACTION: authentication requested" "$TMP/agent.log")
 ask "$TMP/p2" "$TMP/s2"
 await "$ACTION: authentication requested"
 sleep 0.5
 ask "$TMP/p3" "$TMP/s3"
 sleep 1
-check "two requests both reach the agent" 3 "$(grep -c "$ACTION: authentication requested" "$TMP/agent.log")"
+check "two requests both reach the agent" 2 "$(($(grep -c "$ACTION: authentication requested" "$TMP/agent.log") - BEFORE))"
 # polkit cancels a request whose asker has gone.
 kill "$(cat "$TMP/p2")"
 sleep 2
