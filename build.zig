@@ -66,12 +66,28 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path(b.fmt("data/{s}", .{name})), .{ .custom = datadir }, b.fmt("waystep-polkit-agent/{s}", .{name})).step);
     }
 
+    // pam_waystep_sudo, which opens this agent's window for sudo, and the
+    // polkit action it asks for.
+    const pam_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    pam_mod.addCSourceFile(.{ .file = b.path("src/pam_waystep_sudo.c"), .flags = &.{ "-Wall", "-Wextra", "-fvisibility=hidden" } });
+    for ([_][]const u8{ "libsystemd", "pam" }) |lib| pam_mod.linkSystemLibrary(lib, .{});
+    const pam_lib = b.addLibrary(.{ .name = "pam_waystep_sudo", .linkage = .dynamic, .root_module = pam_mod });
+    const pamdir = b.option([]const u8, "pamdir", "PAM module directory, relative to the prefix (default: lib/security)") orelse "lib/security";
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(pam_lib.getEmittedBin(), .{ .custom = pamdir }, "pam_waystep_sudo.so").step);
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/org.waystep.sudo.policy"), .{ .custom = datadir }, "polkit-1/actions/org.waystep.sudo.policy").step);
+
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.addPassthruArgs();
     b.step("run", "Run the agent").dependOn(&run_cmd.step);
 
     const tests = b.addTest(.{ .root_module = mod });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // The PAM module's reading of sudo's command line.
+    const pam_test_mod = b.createModule(.{ .root_source_file = b.path("src/pam_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    pam_test_mod.addCSourceFile(.{ .file = b.path("src/pam_waystep_sudo.c"), .flags = &.{ "-Wall", "-Wextra" } });
+    for ([_][]const u8{ "libsystemd", "pam" }) |lib| pam_test_mod.linkSystemLibrary(lib, .{});
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pam_test_mod })).step);
 }
 
 const zon = @import("build.zig.zon");

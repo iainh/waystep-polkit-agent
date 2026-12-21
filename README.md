@@ -5,7 +5,9 @@ program in your session asks for something polkit only allows after you
 authenticate, such as mounting a disk, changing a network connection,
 enrolling a fingerprint or running `pkexec`, it opens a window that says
 what needs authorising and asks for your finger or your password, drawn
-with WayStep's toolkit in the same look as its panels.
+with WayStep's toolkit in the same look as its panels. With
+`pam_waystep_sudo`, `sudo` asks in the same window (see
+[sudo in a window](#sudo-in-a-window)).
 
 The window is laid out as macOS lays out its authorisation and Touch ID
 prompts: a fingerprint at the top while a finger is wanted (a padlock
@@ -88,6 +90,41 @@ three, nothing changes and no button shows.
 polkitd allows one agent per session. If another desktop's agent already
 serves the session, `waystep-polkit-agent` logs that and exits 0.
 
+## sudo in a window
+
+`pam_waystep_sudo` makes `sudo` in a terminal ask in this agent's window,
+as macOS's sudo asks for Touch ID in a window. The module asks polkitd
+whether the sudo process may run `org.waystep.sudo`, which needs your own
+password in an active local session; polkitd hands that to the agent,
+whose window shows what sudo will run, such as "Authentication is needed
+to run “sudo emerge --sync”", and takes a finger or the password through
+the `polkit-1` PAM stack, as for any other request.
+
+It only opens a window when one can be answered. Over ssh, on a text
+console, with no agent in the session, or when polkitd is not running, it
+steps aside and sudo asks in the terminal as before. So does Cancel in the
+window, as cancelling Touch ID does on macOS, and sudo's later tries.
+`sudo -n`, `sudo -S` and `sudo -A` never open a window, and it never
+authenticates root.
+
+`zig build install` puts the module in `PREFIX/lib/security` (`-Dpamdir`
+changes that) and the action in `PREFIX/share/polkit-1/actions`. To use
+it, as root:
+
+```sh
+# the polkit action, where polkitd reads actions
+install -m 644 data/org.waystep.sudo.policy /usr/share/polkit-1/actions/
+# the module, where PAM reads modules (Gentoo: /lib64/security)
+install -m 755 zig-out/lib/security/pam_waystep_sudo.so /lib64/security/
+# first in sudo's auth stack, before pam_fprintd; "-auth" skips it if
+# the module is ever removed
+sed -i '0,/^-\?auth/s//-auth      sufficient   pam_waystep_sudo.so\n&/' /etc/pam.d/sudo
+```
+
+Keep a root shell open while you try it. The window's password counts
+towards `pam_faillock` as sudo's own does, through `system-auth` in the
+`polkit-1` stack.
+
 ## Using it
 
 `zig build install` puts a systemd user unit in
@@ -119,6 +156,7 @@ Toolkit, which `zig build` fetches at the version `build.zig.zon` pins
 (`zig build --fork=../wstk` uses a checkout instead). Beyond wstk's
 requirements it needs polkit's agent library, `polkit-agent-1`, which
 brings GLib and GIO; GLib's main loop runs inside the toolkit's.
+`pam_waystep_sudo` needs `libsystemd` (sd-bus) and PAM's headers.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
@@ -132,10 +170,13 @@ agent in a headless WayStep against a fake polkitd and a fake
 a right password, Escape, a fingerprint scan stopped with Use Password, a
 scan that times out, a failed match, Aurora's Touch ID reason, a lockout
 that must wait for Try Again rather than retry, queued requests, polkit
-cancelling one, and a second agent. It runs in a user and mount namespace
+cancelling one, a second agent, and `pam_waystep_sudo` opening the
+window for sudo, stepping aside on Cancel, and staying out of `sudo -n`
+and root's way. It runs in a user and mount namespace
 where the real system bus and polkit's helper socket are hidden and the
 fake helper is mounted over the real one, so it never reaches the real
 polkitd, PAM, `pam_faillock` or the fingerprint reader, and checks that
 before it starts. It needs `unshare`, `dbus-run-session`, `gdbus`, Python
-3 with PyGObject, and WayStep built in `../waystep/zig-out`. The real
+3 with PyGObject, a C compiler (`cc`) with Linux-PAM 1.4 or newer, and
+WayStep built in `../waystep/zig-out`. The real
 password and a real finger can only be checked by hand.

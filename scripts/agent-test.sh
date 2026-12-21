@@ -3,8 +3,10 @@
 # and a fake polkit-agent-helper-1, and checks its window: a wrong then a
 # right password, Escape, a fingerprint scan stopped with Use Password, a
 # scan that times out, Aurora's Touch ID reason, a lockout with no prompt
-# (no retry loop), requests that queue and polkit cancelling one, and a
-# second agent leaving the first alone.
+# (no retry loop), requests that queue and polkit cancelling one, a
+# second agent leaving the first alone, and pam_waystep_sudo opening the
+# window for sudo (but not for sudo -n or root) and stepping aside when
+# it is cancelled.
 #
 # Usage: scripts/agent-test.sh
 #
@@ -16,7 +18,10 @@
 #   - the system and session bus are one private dbus-daemon, on which
 #     scripts/fake-polkitd.py is org.freedesktop.PolicyKit1;
 #   - scripts/fake-helper.py is mounted over polkit-agent-helper-1, and
-#     answers by scenario (the request's cookie) without PAM.
+#     answers by scenario (the request's cookie) without PAM;
+#   - the private bus is mounted at the system bus's fixed path, where
+#     pam_waystep_sudo looks, and scripts/pam-run.c runs the module from
+#     a PAM service of the test's own (pam_start_confdir), never sudo.
 # Each step checks this before the agent starts and stops if it does not
 # hold. Needs unshare (util-linux), dbus-run-session, gdbus, Python 3 with
 # PyGObject, WayStep built beside this tree (../waystep/zig-out) and the
@@ -28,11 +33,12 @@ WS=$(cd "$ROOT/../waystep" && pwd)
 ART=$ROOT/.amp/in/artifacts
 CTL=$WS/zig-out/bin/waystepctl
 AGENT=$ROOT/zig-out/bin/waystep-polkit-agent
+PAM_MODULE=$ROOT/zig-out/lib/security/pam_waystep_sudo.so
 HELPER=/usr/lib/polkit-1/polkit-agent-helper-1
 
 case "${1:-}" in
 "")
-	for f in "$WS/zig-out/bin/waystep" "$CTL" "$AGENT"; do
+	for f in "$WS/zig-out/bin/waystep" "$CTL" "$AGENT" "$PAM_MODULE"; do
 		[ -x "$f" ] || { echo "missing $f; run zig build" >&2; exit 2; }
 	done
 	mkdir -p "$ART"
@@ -41,7 +47,11 @@ case "${1:-}" in
 	mkdir "$TMP/home"
 	: >"$TMP/polkit.log"
 	: >"$TMP/helper.log"
-	AT_TMP="$TMP" AT_UID=$(id -u) unshare -Urm sh "$0" --ns || true
+	cc -o "$TMP/pam-run" "$ROOT/scripts/pam-run.c" -lpam
+	# sudo's stack, cut down: the module, else refused.
+	mkdir "$TMP/pam.d"
+	printf 'auth sufficient %s\nauth required pam_deny.so\n' "$PAM_MODULE" >"$TMP/pam.d/sudo"
+	AT_TMP="$TMP" AT_UID=$(id -u) AT_USER=$(id -un) unshare -Urm sh "$0" --ns || true
 	if [ ! -f "$TMP/result" ]; then
 		cat "$TMP/setup.log" 2>/dev/null >&2 || true
 		tail -n 30 "$TMP/waystep.log" 2>/dev/null >&2 || true
@@ -70,6 +80,11 @@ case "${1:-}" in
 	[ ! -e /run/dbus/system_bus_socket ] || { echo "the real system bus is visible" >&2; exit 2; }
 	[ ! -e /run/polkit/agent-helper.socket ] || { echo "polkit's helper socket is visible" >&2; exit 2; }
 	[ "$(head -c 2 "$HELPER")" = "#!" ] || { echo "$HELPER is not the fake helper" >&2; exit 2; }
+	# The private bus where pam_waystep_sudo finds the system bus.
+	BUS_SOCKET=$(echo "$DBUS_SESSION_BUS_ADDRESS" | sed -n 's/^unix:path=\([^,]*\).*/\1/p')
+	[ -S "$BUS_SOCKET" ] || { echo "the private bus has no socket file" >&2; exit 2; }
+	: >/run/dbus/system_bus_socket
+	mount --bind "$BUS_SOCKET" /run/dbus/system_bus_socket
 	python3 -I "$ROOT/scripts/fake-polkitd.py" "$DBUS_SESSION_BUS_ADDRESS" "$TMP/polkit.log" "${AT_UID:?}" &
 	FAKE=$!
 	trap 'kill "$FAKE" 2>/dev/null' EXIT
@@ -97,7 +112,7 @@ TMP=${AT_TMP:?}
 OUT=$TMP/out
 : >"$OUT"
 AGENT_PID=
-trap '[ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null; cp "$TMP/agent.log" "$ART/agent-test.log" 2>/dev/null; cp "$TMP/helper.log" "$ART/agent-helper.log" 2>/dev/null; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
+trap '[ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null; cp "$TMP/agent.log" "$ART/agent-test.log" 2>/dev/null; cp "$TMP/helper.log" "$ART/agent-helper.log" 2>/dev/null; cp "$TMP/polkit.log" "$ART/agent-polkit.log" 2>/dev/null; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
 
 check() { # check NAME EXPECTED ACTUAL
 	if [ "$2" = "$3" ]; then
@@ -233,5 +248,42 @@ check "the next request is shown" 1 "$(count "$TMP/helper.log" 'start q2-passwor
 ctl key Escape
 await "$TMP/polkit.log" 'result q2-password'
 check "the second request is dismissed too" org.freedesktop.PolicyKit1.Error.Cancelled "$(result q2-password)"
+
+# sudo through pam_waystep_sudo. sudo_as USER ARGS... authenticates as
+# sudo would, with sudo's name and ARGS as its command line, and appends
+# "pam N" (0 authenticated, 7 refused by the stack's pam_deny) to
+# $TMP/sudo.out.
+: >"$TMP/sudo.out"
+sudo_as() {
+	U=$1
+	shift
+	PAM_RUN_USER=$U PAM_RUN_CONFDIR="$TMP/pam.d" timeout 20 python3 -I -c \
+		'import os, sys; os.execv(sys.argv[1], ["sudo"] + sys.argv[2:])' "$TMP/pam-run" "$@" >>"$TMP/sudo.out" 2>&1
+}
+sudo_as "$AT_USER" emerge --sync &
+SUDO_PID=$!
+await "$TMP/helper.log" 'start sudo1-password'
+sleep 0.3
+ctl capture "$ART/agent-sudo.png"
+check "sudo asks polkit for the user, with interaction" "check unix-process $AT_UID org.waystep.sudo 3 sudo emerge --sync" "$(grep '^check' "$TMP/polkit.log" | head -n 1)"
+type right
+ctl key Return
+wait "$SUDO_PID"
+check "the window's password authenticates sudo" "pam 0" "$(tail -n 1 "$TMP/sudo.out")"
+
+# Cancel hands over to the rest of the stack, as the terminal's prompt.
+sudo_as "$AT_USER" true &
+SUDO_PID=$!
+await "$TMP/helper.log" 'start sudo2-password'
+sleep 0.3
+ctl key Escape
+wait "$SUDO_PID"
+check "Cancel leaves sudo to the terminal" "pam 7" "$(tail -n 1 "$TMP/sudo.out")"
+
+# No window for sudo -n, or to authenticate root.
+sudo_as "$AT_USER" -u root -n true
+sudo_as root true
+check "sudo -n and root open no window" 2 "$(count "$TMP/polkit.log" '^check')"
+check "sudo -n and root fall through" "pam 7 pam 7" "$(tail -n 2 "$TMP/sudo.out" | paste -sd ' ')"
 
 check "the agent is still running" yes "$(running "$AGENT_PID")"
