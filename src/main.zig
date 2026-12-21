@@ -11,6 +11,7 @@ const build_options = @import("build_options");
 const ui = toolkit.ui;
 const client = toolkit.client;
 const Agent = @import("agent.zig").Agent;
+const Art = @import("panel.zig").Art;
 const GLibLoop = @import("glib_loop.zig").GLibLoop;
 
 const gpa = std.heap.c_allocator;
@@ -63,7 +64,7 @@ fn run(init: std.process.Init) !u8 {
     lib.* = try toolkit.font.Library.init(gpa, .{});
     const config = toolkit.gtk_settings.fontConfig(gpa, init.io, env, home) orelse ui.FontConfig{};
     const agent = try gpa.create(Agent);
-    try agent.init(disp, lib, config, ui.readAccent(gpa, init.io, env), fingerprintIcon(init.io, env, home));
+    try agent.init(disp, lib, config, ui.readAccent(gpa, init.io, env), loadArt());
 
     const id = sessionId(env.get("XDG_SESSION_ID")) orelse {
         log.err("cannot find this user's graphical session", .{});
@@ -93,19 +94,20 @@ fn run(init: std.process.Init) !u8 {
     return 0;
 }
 
-/// The fingerprint drawn beside a fingerprint module's instruction, from
-/// the user's icon theme or Adwaita; null when neither has one.
-fn fingerprintIcon(io: std.Io, env: *const std.process.Environ.Map, home: []const u8) ?*toolkit.raster.Image {
-    const theme = toolkit.icon_theme.userTheme(gpa, io, env, home) catch null;
-    defer if (theme) |t| gpa.free(t);
-    var lookup = toolkit.icon_theme.Lookup.init(gpa, io, env, home, theme orelse "Adwaita", &.{"Adwaita"});
-    defer lookup.deinit();
+/// The pictures at the top of the window, from where the build
+/// installed them; a missing one is left out.
+fn loadArt() Art {
+    return .{ .fingerprint = picture("fingerprint.svg"), .padlock = picture("padlock.svg") };
+}
+
+fn picture(name: []const u8) ?*toolkit.raster.Image {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    for ([_][]const u8{ "auth-fingerprint-symbolic", "fingerprint-symbolic", "auth-fingerprint" }) |name| {
-        const path = lookup.find(name, 64, &buf) orelse continue;
-        return toolkit.raster.loadImage(gpa, path, .{ .svg_size = 64 }) catch continue;
-    }
-    return null;
+    const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ build_options.pkgdatadir, name }, 0) catch return null;
+    // Large enough to stay sharp on a 3x output.
+    return toolkit.raster.loadImage(gpa, path, .{ .svg_size = 256 }) catch |e| {
+        log.warn("cannot load {s}: {t}", .{ path, e });
+        return null;
+    };
 }
 
 /// The session to serve: $XDG_SESSION_ID when the session started us,

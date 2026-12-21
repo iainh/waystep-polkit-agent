@@ -2,3 +2,6 @@
 
 /// The version in build.zig.zon.
 pub const version = "@version@";
+
+/// Where the window's pictures are installed.
+pub const pkgdatadir = "@pkgdatadir@";

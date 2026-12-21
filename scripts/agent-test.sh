@@ -167,9 +167,9 @@ await "$TMP/agent.log" 'info: Place your'
 sleep 0.3
 type xyz
 ctl capture "$ART/agent-touch.png"
-# Use Password sits at the button row's left: the 440-pixel window is
-# centred on the 1024x768 output.
-ctl motion 358 476
+# Use Password is the left half of the button row: the 380-pixel window
+# is centred on the 1024x768 output.
+ctl motion 424 457
 ctl button 1 click
 await "$TMP/helper.log" 'use-password c3-finger'
 check "Use Password stops the scan" 1 "$(count "$TMP/helper.log" 'use-password c3-finger')"

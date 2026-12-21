@@ -27,6 +27,7 @@ pub fn build(b: *std.Build) void {
 
     const build_options = subst(b, b.path("src/build_options.zig.in"), "build_options.zig", &.{
         .{ "@version@", .{ .text = zon.version } },
+        .{ "@pkgdatadir@", deployed(b, b.fmt("{s}/waystep-polkit-agent", .{datadir})) },
     });
     const build_options_mod = b.createModule(.{ .root_source_file = build_options });
 
@@ -59,6 +60,11 @@ pub fn build(b: *std.Build) void {
     // The system-bus policy that lets the agent offer Use Password for
     // Aurora fprintd's password switch.
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-polkit-agent.conf"), .{ .custom = datadir }, "dbus-1/system.d/waystep-polkit-agent.conf").step);
+
+    // The window's pictures: the fingerprint and the padlock.
+    for ([_][]const u8{ "fingerprint.svg", "padlock.svg" }) |name| {
+        b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path(b.fmt("data/{s}", .{name})), .{ .custom = datadir }, b.fmt("waystep-polkit-agent/{s}", .{name})).step);
+    }
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.addPassthruArgs();

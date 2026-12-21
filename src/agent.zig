@@ -17,7 +17,8 @@ const toolkit = @import("toolkit");
 const ui = toolkit.ui;
 const client = toolkit.client;
 const Password = toolkit.lock.password.Password;
-const Panel = @import("panel.zig").Panel;
+const panel_mod = @import("panel.zig");
+const Panel = panel_mod.Panel;
 const password_switch_mod = @import("password_switch.zig");
 const Switch = password_switch_mod.Switch;
 
@@ -78,10 +79,10 @@ pub const Agent = struct {
     /// The running session has shown information in the status line.
     session_info: bool = false,
 
-    pub fn init(a: *Agent, disp: *client.Display, lib: *toolkit.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, touch_icon: ?*toolkit.raster.Image) !void {
+    pub fn init(a: *Agent, disp: *client.Display, lib: *toolkit.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, art: panel_mod.Art) !void {
         a.* = .{ .disp = disp, .panel = try Panel.init(lib, config), .pw = try Password.init() };
         a.panel.ui.theme.palette = .withAccent(accent);
-        a.panel.touch_icon = touch_icon;
+        a.panel.art = art;
         a.password_switch.start();
     }
 
@@ -184,6 +185,7 @@ pub const Agent = struct {
         p.status_is_error = false;
         p.prompt = null;
         p.checking = false;
+        p.fingerprint = false;
         a.pw.clear();
         p.sync(&a.pw);
         const sz = p.size();
@@ -290,7 +292,11 @@ pub const Agent = struct {
         const t = span(text);
         log.debug("error: {s}", .{t});
         if (a.panel.checking) a.answer_error = true;
-        setStatus(&a.panel, t, !passwordNeeded(t));
+        const needed = passwordNeeded(t);
+        // The password is asked for in Touch ID's place: the fingerprint
+        // stays at the top.
+        if (needed) a.panel.fingerprint = true;
+        setStatus(&a.panel, t, !needed);
         a.redraw();
     }
 
@@ -550,6 +556,7 @@ fn setTouch(p: *Panel, s: []const u8) void {
     const n = @min(t.len, touch_buf.len);
     @memcpy(touch_buf[0..n], t[0..n]);
     p.touch = touch_buf[0..n];
+    p.fingerprint = true;
 }
 
 /// Aurora fprintd's reasons a reader will not take a finger until the

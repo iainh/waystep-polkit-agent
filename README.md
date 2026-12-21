@@ -4,8 +4,15 @@
 program in your session asks for something polkit only allows after you
 authenticate, such as mounting a disk, changing a network connection,
 enrolling a fingerprint or running `pkexec`, it opens a window that says
-what needs authorising and asks for your password, drawn with WayStep's
-toolkit in the same look as its panels.
+what needs authorising and asks for your finger or your password, drawn
+with WayStep's toolkit in the same look as its panels.
+
+The window is laid out as macOS lays out its authorisation and Touch ID
+prompts: a fingerprint at the top while a finger is wanted (a padlock
+when only the password is), what needs authorising in bold, who is
+authenticating, one line saying what to do, such as "Enter your password
+to allow this.", the password field, and Cancel and Authenticate side by
+side.
 
 Without an agent those requests fail at once, with errors such as
 "Not Authorized" or "Request dismissed".
@@ -29,20 +36,21 @@ them.
 
 With `pam_fprintd` in `/etc/pam.d/polkit-1` (Aurora puts it first, as
 `-auth sufficient pam_fprintd.so`), a request scans for a finger before it
-asks for the password. While the scan runs, the window shows a fingerprint
-and fprintd's instruction, such as "Place your right index finger on the
-fingerprint reader", where the password field goes. A finger that does
-not match shows "Failed to match fingerprint" under it while the next try
-waits. When fprintd gives up (after 30 seconds or three tries by default)
-the password field takes the instruction's place, with the reason, such
-as "Verification timed out", below it.
+asks for the password. While the scan runs, the window shows the
+fingerprint and fprintd's instruction, such as "Place your right index
+finger on the fingerprint reader", and no password field. A finger that
+does not match shows "Failed to match fingerprint" under it while the
+next try waits. When fprintd gives up (after 30 seconds or three tries by
+default) the password field appears under "Enter your password to allow
+this.", with the reason, such as "Verification timed out", below it, and
+the fingerprint stays at the top.
 
 Aurora's fprintd also says when Touch ID will not take a finger until the
 password is typed: "Too many failed fingerprint attempts. Use your
 password.", "Your password is required to enable Touch ID." after a
 restart, and "Your password is required to use Touch ID." These show
-plainly above the password, as macOS shows them, rather than as errors,
-and the password then re-arms Touch ID.
+plainly under the password field, with the fingerprint at the top, rather
+than as errors, and the password then re-arms Touch ID.
 
 ### Use Password
 
