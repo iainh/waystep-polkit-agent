@@ -213,7 +213,9 @@ pub const Panel = struct {
         y += art_h + 14;
         const heading_h = p.textHeight(t.fonts.bold, p.heading());
         y += heading_h + 4;
-        // A pop-up only when there is a choice.
+        // A pop-up only when there is a choice, with the room a control
+        // needs above it.
+        if (p.names.len > 1) y += 6;
         const id_h = if (p.names.len == 1) @max(m.line_height, p.textHeight(null, p.names[0])) else m.field_height;
         const identity: Rect = .{ .x = pad, .y = y, .w = inner, .h = if (p.names.len > 0) id_h else 0 };
         y += identity.h + 10;
@@ -323,9 +325,7 @@ pub const Panel = struct {
         // Who: a pop-up when there is a choice.
         if (p.names.len > 1) {
             var sel = p.selected;
-            const pw = @min(inner, u.popUpWidth(p.names, 160));
-            const r: Rect = .{ .x = @divTrunc(w - pw, 2), .y = at.identity.y, .w = pw, .h = at.identity.h };
-            if (u.popUp(identity_id, r, &sel, .{ .items = p.names, .enabled = !p.checking }) catch false) action = .{ .identity = sel };
+            if (u.popUp(identity_id, at.identity, &sel, .{ .items = p.names, .enabled = !p.checking }) catch false) action = .{ .identity = sel };
         } else if (p.names.len == 1) {
             u.label(.{ .x = pad - 4, .y = at.identity.y, .w = inner + 8, .h = at.identity.h }, p.names[0], .{ .alignment = .center, .wrap = true, .color = quiet });
         }
