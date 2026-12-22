@@ -162,6 +162,31 @@ pub const Panel = struct {
         return .{ .x = @divTrunc(p.width() - w, 2), .y = y, .w = w, .h = h };
     }
 
+    /// The action's name, in `buf` with a line break when it is wider
+    /// than the window: after the dot, else the hyphen, that leaves the
+    /// two lines nearest in length.
+    fn actionText(p: *const Panel, buf: *[256]u8) []const u8 {
+        const s = p.action_id;
+        const max = p.width() - 2 * pad;
+        const f = p.ui.theme.small;
+        if (s.len >= buf.len or p.ui.textWidth(f, s) <= max) return s;
+        for (".-") |mark| {
+            var best: ?usize = null;
+            var best_w: i32 = max + 1;
+            for (s[0 .. s.len - 1], 1..) |ch, i| {
+                if (ch != mark) continue;
+                const w = @max(p.ui.textWidth(f, s[0..i]), p.ui.textWidth(f, s[i..]));
+                if (w < best_w) {
+                    best = i;
+                    best_w = w;
+                }
+            }
+            const i = best orelse continue;
+            return std.fmt.bufPrint(buf, "{s}\n{s}", .{ s[0..i], s[i..] }) catch s;
+        }
+        return s;
+    }
+
     const Places = struct {
         art: Rect,
         heading_h: i32,
@@ -206,7 +231,8 @@ pub const Panel = struct {
         if (status_h > 0) y += status_h + gap;
         const action_y = y;
         // Many actions' names are wider than the window.
-        const action_h = @max(m.small_height, p.textHeight(t.small, p.action_id));
+        var id_buf: [256]u8 = undefined;
+        const action_h = @max(m.small_height, p.textHeight(t.small, p.actionText(&id_buf)));
         y += action_h + 12;
         var buf: [2]Button = undefined;
         const n: i32 = @intCast(p.buttons(&buf).len);
@@ -331,9 +357,10 @@ pub const Panel = struct {
             }
         }
 
+        var id_buf: [256]u8 = undefined;
         const red: ui.Color = .{ .r = 0xb0, .g = 0x10, .b = 0x10 };
         if (at.status_h > 0) u.label(p.evenRect(at.status_y, at.status_h, null, p.statusText()), p.statusText(), .{ .alignment = .center, .wrap = true, .color = if (p.status_is_error) red else pal.black });
-        u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.action_id, .{ .font = t.small, .alignment = .center, .wrap = true, .color = quiet });
+        u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.actionText(&id_buf), .{ .font = t.small, .alignment = .center, .wrap = true, .color = quiet });
 
         var buf: [2]Button = undefined;
         const bh = p.buttonHeight();
