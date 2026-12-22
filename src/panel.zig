@@ -195,7 +195,7 @@ pub const Panel = struct {
         const hint_y = y;
         const h = p.hint();
         const hint_h = if (h.len > 0) p.textHeight(null, h) else 0;
-        y += hint_h + 10;
+        if (hint_h > 0) y += hint_h + 10;
         const field: Rect = .{ .x = pad, .y = y, .w = inner, .h = m.field_height };
         if (p.showsField()) y += m.field_height + gap;
         const status_y = y;
