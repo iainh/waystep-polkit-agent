@@ -343,7 +343,7 @@ pub const Panel = struct {
             // The field always has the keyboard, so it says what it is
             // for itself, where the toolkit shows a placeholder only in a
             // field without it.
-            if (p.field.text.items.len == 0) {
+            if (p.field.text.items.len == 0 and !std.mem.eql(u8, p.hint(), p.promptText())) {
                 const o = p.field.offsetWidth();
                 u.text(t.fonts.normal, at.field.x + o + 6, at.field.y + o, pal.dark_gray, p.promptText());
             }
