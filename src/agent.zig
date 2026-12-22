@@ -365,7 +365,7 @@ pub const Agent = struct {
             a.redraw();
         } else {
             // A wrong answer, or PAM's own refusal, which it explained.
-            if (!a.answer_error) setStatus(p, "Sorry, that didn't work. Please try again.", true);
+            if (!a.answer_error) setStatus(p, "Sorry, that didn\u{2019}t work. Please try again.", true);
             a.startSession();
             a.redraw();
         }
