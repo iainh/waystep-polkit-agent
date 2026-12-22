@@ -321,8 +321,10 @@ pub const Panel = struct {
         } else {
             u.focus = null;
             if (p.showsField() and u.painting()) {
-                u.fill(at.field, pal.gray);
-                u.canvas().outline(at.field, pal.shade);
+                const cv = u.canvas();
+                const corners = ui.look.Corners.save(cv, at.field.x, at.field.y, at.field.w, at.field.h);
+                cv.outline(at.field, pal.shade);
+                corners.round(cv, pal.shade);
             }
         }
 
@@ -335,7 +337,7 @@ pub const Panel = struct {
         for (p.buttons(&buf), 0..) |b, i| {
             const r: Rect = .{ .x = pad, .y = at.buttons_y + @as(i32, @intCast(i)) * (bh + gap), .w = inner, .h = bh };
             if (u.button(b.id, r, b.label, .{ .enabled = b.enabled })) action = b.action;
-            if (b.default and u.painting()) ui.look.button(u.canvas(), t, r, .{ .enabled = b.enabled, .pressed = u.pushed(b.id, r), .default = true }, b.label);
+            if (b.default and b.enabled and u.painting()) ui.look.button(u.canvas(), t, r, .{ .enabled = b.enabled, .pressed = u.pushed(b.id, r), .default = true }, b.label);
         }
         return action;
     }
