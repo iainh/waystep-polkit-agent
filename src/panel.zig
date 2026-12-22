@@ -2,8 +2,8 @@
 //! authorisation and Touch ID prompts: a picture at the top (the
 //! fingerprint while one is asked for, else a padlock), polkit's message
 //! in bold, who is authenticating, one line saying what to do, the
-//! password field, a status line for PAM's messages, and the buttons in
-//! one row of equal widths. Drawn with WayStep's toolkit widgets.
+//! password field, a status line for PAM's messages, and the buttons, tall
+//! and stacked at full width. Drawn with WayStep's toolkit widgets.
 //!
 //! PAM asks one thing at a time, so the field shows only while a prompt
 //! waits, or while an answer is checked. A fingerprint module
@@ -92,7 +92,7 @@ pub const Panel = struct {
     }
 
     fn width(p: *const Panel) i32 {
-        return p.scaled(380);
+        return p.scaled(280);
     }
 
     fn heading(p: *const Panel) []const u8 {
@@ -132,6 +132,16 @@ pub const Panel = struct {
         return !p.scanning() and !p.stopped;
     }
 
+    fn buttonHeight(p: *const Panel) i32 {
+        return p.scaled(32);
+    }
+
+    /// The height of a centred label's text. Labels are 4 pixels wider
+    /// than the text on each side.
+    fn textHeight(p: *const Panel, f: ?*toolkit.font.WMFont, s: []const u8) i32 {
+        return p.ui.wrapHeight(f, p.width() - 2 * pad + 8, s);
+    }
+
     const Places = struct {
         art: Rect,
         heading_h: i32,
@@ -142,6 +152,7 @@ pub const Panel = struct {
         status_y: i32,
         status_h: i32,
         action_y: i32,
+        action_h: i32,
         buttons_y: i32,
         h: i32,
     };
@@ -155,7 +166,7 @@ pub const Panel = struct {
         const art_h = p.scaled(64);
         const art: Rect = .{ .x = @divTrunc(w - art_h, 2), .y = y, .w = art_h, .h = art_h };
         y += art_h + 14;
-        const heading_h = p.ui.wrapHeight(t.fonts.bold, inner, p.heading());
+        const heading_h = p.textHeight(t.fonts.bold, p.heading());
         y += heading_h + 4;
         // A pop-up only when there is a choice.
         const id_h = if (p.names.len > 1) m.field_height else m.line_height;
@@ -163,7 +174,7 @@ pub const Panel = struct {
         y += identity.h + 10;
         const hint_y = y;
         const h = p.hint();
-        const hint_h = if (h.len > 0) p.ui.wrapHeight(null, inner, h) else 0;
+        const hint_h = if (h.len > 0) p.textHeight(null, h) else 0;
         y += hint_h + 10;
         const field: Rect = .{ .x = pad, .y = y, .w = inner, .h = m.field_height };
         if (p.showsField()) y += m.field_height + gap;
@@ -171,11 +182,16 @@ pub const Panel = struct {
         // Only as tall as the message: none, one line, or as many as a
         // long one from fprintd or pam_faillock wraps to.
         const st = p.statusText();
-        const status_h = if (st.len > 0) p.ui.wrapHeight(null, inner, st) else 0;
+        const status_h = if (st.len > 0) p.textHeight(null, st) else 0;
         if (status_h > 0) y += status_h + gap;
         const action_y = y;
-        y += m.small_height + 12;
-        return .{ .art = art, .heading_h = heading_h, .identity = identity, .hint_y = hint_y, .hint_h = hint_h, .field = field, .status_y = status_y, .status_h = status_h, .action_y = action_y, .buttons_y = y, .h = y + m.button_height + pad };
+        // Many actions' names are wider than the window.
+        const action_h = @max(m.small_height, p.textHeight(t.small, p.action_id));
+        y += action_h + 12;
+        var buf: [2]Button = undefined;
+        const n: i32 = @intCast(p.buttons(&buf).len);
+        const buttons_h = n * p.buttonHeight() + (n - 1) * gap;
+        return .{ .art = art, .heading_h = heading_h, .identity = identity, .hint_y = hint_y, .hint_h = hint_h, .field = field, .status_y = status_y, .status_h = status_h, .action_y = action_y, .action_h = action_h, .buttons_y = y, .h = y + buttons_h + pad };
     }
 
     /// The window's size in logical pixels, from the fonts and the text.
@@ -215,8 +231,7 @@ pub const Panel = struct {
     /// `default`: Return presses it, and it has the focus-coloured ring.
     const Button = struct { id: Id, label: []const u8, enabled: bool = true, default: bool = false, action: Action };
 
-    /// The buttons, left to right, the default last, as macOS orders
-    /// them.
+    /// The buttons, top to bottom, Cancel last, as macOS stacks them.
     fn buttons(p: *const Panel, buf: *[2]Button) []const Button {
         const cancel: Button = .{ .id = cancel_id, .label = "Cancel", .action = .cancel };
         if (p.scanning()) {
@@ -226,9 +241,9 @@ pub const Panel = struct {
             }
             buf.* = .{ .{ .id = switch_id, .label = "Use Password\u{2026}", .action = .use_password }, cancel };
         } else if (p.stopped) {
-            buf.* = .{ cancel, .{ .id = ok_id, .label = "Try Again", .default = true, .action = .retry } };
+            buf.* = .{ .{ .id = ok_id, .label = "Try Again", .default = true, .action = .retry }, cancel };
         } else {
-            buf.* = .{ cancel, .{ .id = ok_id, .label = "Authenticate", .enabled = p.canSubmit(), .default = true, .action = .submit } };
+            buf.* = .{ .{ .id = ok_id, .label = "Authenticate", .enabled = p.canSubmit(), .default = true, .action = .submit }, cancel };
         }
         return buf[0..2];
     }
@@ -238,7 +253,6 @@ pub const Panel = struct {
     pub fn pass(p: *Panel) Action {
         const u = &p.ui;
         const t = &u.theme;
-        const m = t.metrics;
         const pal = &t.palette;
         var action: Action = .none;
         const w = p.width();
@@ -293,19 +307,12 @@ pub const Panel = struct {
 
         const red: ui.Color = .{ .r = 0xb0, .g = 0x10, .b = 0x10 };
         if (at.status_h > 0) u.label(.{ .x = pad - 4, .y = at.status_y, .w = inner + 8, .h = at.status_h }, p.statusText(), .{ .alignment = .center, .wrap = true, .color = if (p.status_is_error) red else pal.black });
-        if (u.painting()) {
-            const aw = u.textWidth(t.small, p.action_id);
-            u.text(t.small, @divTrunc(w - aw, 2), at.action_y, pal.dark_gray, p.action_id);
-        }
+        u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.action_id, .{ .font = t.small, .alignment = .center, .wrap = true, .color = pal.dark_gray });
 
         var buf: [2]Button = undefined;
-        const row = p.buttons(&buf);
-        const n: i32 = @intCast(row.len);
-        const bw = @divTrunc(inner - (n - 1) * gap, n);
-        for (row, 0..) |b, i| {
-            const x = pad + @as(i32, @intCast(i)) * (bw + gap);
-            // The last takes what rounding left over.
-            const r: Rect = .{ .x = x, .y = at.buttons_y, .w = if (i + 1 == row.len) w - pad - x else bw, .h = m.button_height };
+        const bh = p.buttonHeight();
+        for (p.buttons(&buf), 0..) |b, i| {
+            const r: Rect = .{ .x = pad, .y = at.buttons_y + @as(i32, @intCast(i)) * (bh + gap), .w = inner, .h = bh };
             if (u.button(b.id, r, b.label, .{ .enabled = b.enabled })) action = b.action;
             if (b.default and u.painting()) ui.look.button(u.canvas(), t, r, .{ .enabled = b.enabled, .pressed = u.pushed(b.id, r), .default = true }, b.label);
         }

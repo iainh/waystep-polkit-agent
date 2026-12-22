@@ -13,8 +13,7 @@ The window is laid out as macOS lays out its authorisation and Touch ID
 prompts: a fingerprint at the top while a finger is wanted (a padlock
 when only the password is), what needs authorising in bold, who is
 authenticating, one line saying what to do, such as "Enter your password
-to allow this.", the password field, and Cancel and Authenticate side by
-side.
+to allow this.", the password field, and Authenticate above Cancel.
 
 Without an agent those requests fail at once, with errors such as
 "Not Authorized" or "Request dismissed".
