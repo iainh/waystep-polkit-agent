@@ -193,14 +193,19 @@ pub const Agent = struct {
             w.resize(sz[0], sz[1]);
             w.redraw();
         } else {
-            const w = a.disp.window(.{
+            const handler: client.Handler = .{
                 .ctx = a,
                 .paint = paint,
                 .overlay = overlay,
                 .ui = &a.panel.ui,
                 .input = input,
                 .close = onClose,
-            }, "Authenticate", "waystep-polkit-agent", sz[0], sz[1]) catch |e| {
+            };
+            // Over everything in the middle of the screen, or an ordinary
+            // window on a compositor without layer shell.
+            const over: ?*client.Surface = a.disp.overlay(handler, "authentication", sz[0], sz[1]) catch null;
+            p.edge = over != null;
+            const w = over orelse a.disp.window(handler, "Authenticate", "waystep-polkit-agent", sz[0], sz[1]) catch |e| {
                 log.err("cannot open a window: {t}", .{e});
                 return a.finishHead(false);
             };

@@ -15,6 +15,11 @@ when only the password is), what needs authorising in bold, who is
 authenticating, one line saying what to do, such as "Enter your password
 to allow this.", the password field, and Authenticate above Cancel.
 
+It opens in the middle of the display the pointer is on, over every
+window, fullscreen ones included, and has the keyboard until it is
+answered or dismissed. It cannot be moved aside. This uses wlr-layer-shell;
+on a compositor without it, the agent opens an ordinary window.
+
 Without an agent those requests fail at once, with errors such as
 "Not Authorized" or "Request dismissed".
 

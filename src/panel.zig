@@ -72,6 +72,9 @@ pub const Panel = struct {
     checking: bool = false,
     /// PAM refused without asking anything: Try Again starts over.
     stopped: bool = false,
+    /// Shown as an overlay, which has no frame from the compositor: the
+    /// panel draws its own edge.
+    edge: bool = false,
 
     pub fn init(lib: *toolkit.font.Library, config: ui.FontConfig) !Panel {
         const u = try ui.Context.init(gpa, lib, config);
@@ -259,6 +262,10 @@ pub const Panel = struct {
         const inner = w - 2 * pad;
         const at = p.places();
         u.fill(.{ .w = w, .h = at.h }, pal.gray);
+        if (p.edge and u.painting()) {
+            u.relief(.{ .x = 1, .y = 1, .w = w - 2, .h = at.h - 2 }, .raised);
+            u.canvas().outline(.{ .w = w, .h = at.h }, pal.black);
+        }
 
         // The picture, centred in its square at its own proportions.
         const pic = if (p.fingerprint or p.scanning()) p.art.fingerprint else p.art.padlock;
