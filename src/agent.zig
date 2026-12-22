@@ -361,6 +361,8 @@ pub const Agent = struct {
             log.info("{s}: refused without a prompt", .{r.action_id});
             a.endScan();
             if (p.status.len == 0) setStatus(p, "Authentication is not possible right now.", true);
+            // PAM's own reason came as information, but nothing worked.
+            p.status_is_error = true;
             p.stopped = true;
             a.redraw();
         } else {
