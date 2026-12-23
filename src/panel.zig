@@ -355,8 +355,7 @@ pub const Panel = struct {
         const bh = p.buttonHeight();
         for (p.buttons(&buf), 0..) |b, i| {
             const r: Rect = .{ .x = pad, .y = at.buttons_y + @as(i32, @intCast(i)) * (bh + gap), .w = inner, .h = bh };
-            if (u.button(b.id, r, b.label, .{ .enabled = b.enabled })) action = b.action;
-            if (b.default and b.enabled and u.painting()) ui.look.button(u.canvas(), t, r, .{ .enabled = b.enabled, .pressed = u.pushed(b.id, r), .default = true }, b.label);
+            if (u.button(b.id, r, b.label, .{ .enabled = b.enabled, .default = b.default })) action = b.action;
         }
         return action;
     }
