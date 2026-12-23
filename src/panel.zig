@@ -145,18 +145,9 @@ pub const Panel = struct {
         return p.ui.wrapHeight(f, p.width() - 2 * pad + 8, s);
     }
 
-    /// The narrowest centred label at `y` that shows `s` in the lines
-    /// `textHeight` counts without breaking a word: its lines come out
-    /// about as long as each other, and none is left with one word.
-    fn evenRect(p: *const Panel, y: i32, h: i32, f: ?*toolkit.font.WMFont, s: []const u8) Rect {
-        var w = p.width() - 2 * pad + 8;
-        if (h > p.textHeight(f, "x")) {
-            var least: i32 = 0;
-            var words = std.mem.tokenizeAny(u8, s, " \n");
-            while (words.next()) |word| least = @max(least, p.ui.labelWidth(f, word));
-            while (w - 4 >= least and p.ui.wrapHeight(f, w - 4, s) == h) w -= 4;
-        }
-        return .{ .x = @divTrunc(p.width() - w, 2), .y = y, .w = w, .h = h };
+    /// A centred label at `y`.
+    fn textRect(p: *const Panel, y: i32, h: i32) Rect {
+        return .{ .x = pad - 4, .y = y, .w = p.width() - 2 * pad + 8, .h = h };
     }
 
     /// The action's name, in `buf` with a line break when it is wider
@@ -317,7 +308,7 @@ pub const Panel = struct {
         }
 
         const hy = at.art.y + at.art.h + 14;
-        u.label(p.evenRect(hy, at.heading_h, t.fonts.bold, p.heading()), p.heading(), .{ .font = t.fonts.bold, .alignment = .center, .wrap = true });
+        u.label(p.textRect(hy, at.heading_h), p.heading(), .{ .font = t.fonts.bold, .alignment = .center, .wrap = true });
 
         // Who: a pop-up when there is a choice.
         if (p.names.len > 1) {
@@ -327,7 +318,7 @@ pub const Panel = struct {
             u.label(.{ .x = pad - 4, .y = at.identity.y, .w = inner + 8, .h = at.identity.h }, p.names[0], .{ .alignment = .center, .wrap = true, .color = pal.secondary });
         }
 
-        if (at.hint_h > 0) u.label(p.evenRect(at.hint_y, at.hint_h, null, p.hint()), p.hint(), .{ .alignment = .center, .wrap = true });
+        if (at.hint_h > 0) u.label(p.textRect(at.hint_y, at.hint_h), p.hint(), .{ .alignment = .center, .wrap = true });
 
         const enabled = p.canSubmit();
         if (enabled) {
@@ -348,7 +339,7 @@ pub const Panel = struct {
 
         var id_buf: [256]u8 = undefined;
         const red: ui.Color = .{ .r = 0xb0, .g = 0x10, .b = 0x10 };
-        if (at.status_h > 0) u.label(p.evenRect(at.status_y, at.status_h, null, p.statusText()), p.statusText(), .{ .alignment = .center, .wrap = true, .color = if (p.status_is_error) red else pal.black });
+        if (at.status_h > 0) u.label(p.textRect(at.status_y, at.status_h), p.statusText(), .{ .alignment = .center, .wrap = true, .color = if (p.status_is_error) red else pal.black });
         u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.actionText(&id_buf), .{ .font = t.small, .alignment = .center, .wrap = true, .color = pal.secondary });
 
         var buf: [2]Button = undefined;
