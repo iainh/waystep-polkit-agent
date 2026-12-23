@@ -28,9 +28,6 @@ const Id = ui.Id;
 
 const pad = 20;
 const gap = 8;
-/// Text that matters less than the rest: darker than the palette's
-/// dimmed text, which is hard to read on the window's grey.
-const quiet: ui.Color = .gray(0x58);
 const field_id = Id.of("answer", 0);
 const identity_id = Id.of("identity", 0);
 const cancel_id = Id.of("cancel", 0);
@@ -327,7 +324,7 @@ pub const Panel = struct {
             var sel = p.selected;
             if (u.popUp(identity_id, at.identity, &sel, .{ .items = p.names, .enabled = !p.checking }) catch false) action = .{ .identity = sel };
         } else if (p.names.len == 1) {
-            u.label(.{ .x = pad - 4, .y = at.identity.y, .w = inner + 8, .h = at.identity.h }, p.names[0], .{ .alignment = .center, .wrap = true, .color = quiet });
+            u.label(.{ .x = pad - 4, .y = at.identity.y, .w = inner + 8, .h = at.identity.h }, p.names[0], .{ .alignment = .center, .wrap = true, .color = pal.secondary });
         }
 
         if (at.hint_h > 0) u.label(p.evenRect(at.hint_y, at.hint_h, null, p.hint()), p.hint(), .{ .alignment = .center, .wrap = true });
@@ -345,7 +342,7 @@ pub const Panel = struct {
             // field without it.
             if (p.field.text.items.len == 0 and !std.mem.eql(u8, p.hint(), p.promptText())) {
                 const o = p.field.offsetWidth();
-                u.text(t.fonts.normal, at.field.x + o + 6, at.field.y + o, pal.dark_gray, p.promptText());
+                u.text(t.fonts.normal, at.field.x + o + 6, at.field.y + o, pal.secondary, p.promptText());
             }
         } else {
             u.focus = null;
@@ -360,7 +357,7 @@ pub const Panel = struct {
         var id_buf: [256]u8 = undefined;
         const red: ui.Color = .{ .r = 0xb0, .g = 0x10, .b = 0x10 };
         if (at.status_h > 0) u.label(p.evenRect(at.status_y, at.status_h, null, p.statusText()), p.statusText(), .{ .alignment = .center, .wrap = true, .color = if (p.status_is_error) red else pal.black });
-        u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.actionText(&id_buf), .{ .font = t.small, .alignment = .center, .wrap = true, .color = quiet });
+        u.label(.{ .x = pad - 4, .y = at.action_y, .w = inner + 8, .h = at.action_h }, p.actionText(&id_buf), .{ .font = t.small, .alignment = .center, .wrap = true, .color = pal.secondary });
 
         var buf: [2]Button = undefined;
         const bh = p.buttonHeight();
