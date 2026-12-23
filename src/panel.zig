@@ -335,23 +335,15 @@ pub const Panel = struct {
             // click in it moves the cursor.
             u.focus = field_id;
             const before = p.field.cursor;
-            _ = u.textField(field_id, &p.field, at.field, .{}) catch {};
+            // It says what it is for unless the hint does.
+            _ = u.textField(field_id, &p.field, at.field, .{
+                .placeholder = if (std.mem.eql(u8, p.hint(), p.promptText())) null else p.promptText(),
+                .placeholder_focused = true,
+            }) catch {};
             if (p.field.cursor != before or p.field.anchor != p.field.cursor) action = .{ .place_cursor = p.field.cursor };
-            // The field always has the keyboard, so it says what it is
-            // for itself, where the toolkit shows a placeholder only in a
-            // field without it.
-            if (p.field.text.items.len == 0 and !std.mem.eql(u8, p.hint(), p.promptText())) {
-                const o = p.field.offsetWidth();
-                u.text(t.fonts.normal, at.field.x + o + 6, at.field.y + o, pal.secondary, p.promptText());
-            }
         } else {
             u.focus = null;
-            if (p.showsField() and u.painting()) {
-                const cv = u.canvas();
-                const corners = ui.look.Corners.save(cv, at.field.x, at.field.y, at.field.w, at.field.h);
-                cv.outline(at.field, pal.shade);
-                corners.round(cv, pal.shade);
-            }
+            if (p.showsField()) _ = u.textField(field_id, &p.field, at.field, .{ .enabled = false }) catch {};
         }
 
         var id_buf: [256]u8 = undefined;
